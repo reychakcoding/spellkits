@@ -25,15 +25,19 @@
 
   /* ---------- State & Dedicated Missed Words Storage ---------- */
   var MISSED_KEY = 'spellkits.missed.v1';
+  var CWL_KEY = 'spellkits.cwl.v1';
   var kits = SK.loadKits().filter(function (k) { return k.id !== 'missed-words'; });
   var missedWords = (function () {
     var raw = SK.readJSON(MISSED_KEY);
     return Array.isArray(raw) ? raw : [];
   })();
+  var cwlPacks = (function () {
+    var raw = SK.readJSON(CWL_KEY);
+    return Array.isArray(raw) ? raw : [];
+  })();
 
-  function saveMissed() {
-    SK.writeJSON(MISSED_KEY, missedWords);
-  }
+  function saveMissed() { SK.writeJSON(MISSED_KEY, missedWords); }
+  function saveCWL() { SK.writeJSON(CWL_KEY, cwlPacks); }
 
   var kitId = kits.length ? kits[0].id : null;
   SK.view = 'kit';
@@ -428,7 +432,7 @@
 
     if (P.voiceMode && SK.hasSR) {
       SK.speak([w.word], function () {
-        if (SK.P === P && P.stage === 'asking') SK.voiceStart(false);
+        if (SK.P === P && P.stage === 'asking') SK.voiceStart();
       });
     } else if (SK.prefs.autoplay) {
       SK.speak(SK.fullParts(w));
@@ -437,11 +441,10 @@
 
   function nextStep() {
     clearTimeout(advanceTimer);
-    SK.voiceAbort();
     var P = SK.P;
     if (!P) return;
     if (P.i < P.queue.length - 1) { P.i++; showWord(); }
-    else { SK.stopSpeech(); SK.view = 'results'; renderMain(); }
+    else { SK.stopSpeech(); SK.voiceAbort(); SK.view = 'results'; renderMain(); }
   }
 
   /* ---------- Voice Commands Handler ---------- */
@@ -458,19 +461,15 @@
       finishWord('', true, true);
       return;
     }
-    var resumeMic = function () {
-      if (SK.P === P && P.stage === 'asking') SK.voiceStart(true);
-    };
     if (cmd === 'repeat') {
-      SK.speak([w.word], resumeMic);
+      SK.speak([w.word]);
     } else if (cmd === 'definition' || cmd === 'origin' || cmd === 'sentence' || cmd === 'pos') {
-      SK.speak(SK.clueParts(w, cmd), resumeMic);
+      SK.speak(SK.clueParts(w, cmd));
     }
   };
 
   function finishWord(attempt, skipped, spoken) {
     clearTimeout(advanceTimer);
-    SK.voiceAbort();
     var P = SK.P, w = P.queue[P.i], ok = !skipped && nz(attempt) === nz(w.word);
     var accentsSkipped = !ok && !skipped && spoken && !SK.hasMarks(attempt) && SK.hasMarks(w.word) && SK.foldMarks(nz(attempt)) === SK.foldMarks(nz(w.word));
     if (accentsSkipped) ok = true;
@@ -516,11 +515,9 @@
           advanceTimer = setTimeout(function () { if (SK.P === P && P.stage === 'checked') nextStep(); }, 750);
         }, Math.max(1.15, SK.prefs.rate));
       } else {
-        // Group letters cleanly and speak faster (1.25x), while listening for "skip" to cut short!
         var letters = Array.from(w.word).filter(function (c) { return c.trim(); }).map(function (c) { return c === '-' ? 'hyphen' : c.toUpperCase(); });
         SK.voiceListenForSkip();
         SK.speak(['Incorrect.', letters.join(', ')], function () {
-          SK.voiceAbort();
           advanceTimer = setTimeout(function () { if (SK.P === P && P.stage === 'checked') nextStep(); }, 800);
         }, Math.max(1.25, SK.prefs.rate + 0.25));
       }
@@ -583,7 +580,7 @@
 
   function renderMain() {
     clearTimeout(advanceTimer);
-    SK.voiceAbort();
+    if (SK.view !== 'practice') SK.voiceAbort();
     var m = $('#main'), kit = curKit();
     if (SK.view === 'practice' && SK.P) { renderKits(); m.innerHTML = practiceShell(); showWord(); return; }
     if (SK.view === 'results' && SK.P) { renderKits(); m.innerHTML = resultsHtml(); return; }
@@ -731,17 +728,17 @@
     reveal: function (t) { SK.P.revealed[t.dataset.clue] = true; renderClues(SK.P.queue[SK.P.i]); },
     toggleAudio: function () { SK.prefs.audioOnly = !SK.prefs.audioOnly; SK.savePrefs(); SK.P.revealed = {}; renderClues(SK.P.queue[SK.P.i]); },
     skip: function () { if (SK.P && SK.P.stage === 'asking') finishWord('', true); },
-    voice: function () { if (SK.V.on) SK.voiceStop(); else SK.voiceStart(false); },
+    voice: function () { if (SK.V.on) SK.voiceStop(); else SK.voiceStart(); },
     hearSpelling: function () { if (SK.P) SK.speak(Array.from(SK.P.queue[SK.P.i].word).filter(function (c) { return c.trim(); }).map(function (c) { return c === '-' ? 'hyphen' : c.toUpperCase(); })); },
-    end: function () { clearTimeout(advanceTimer); SK.stopSpeech(); defFix = null; var wasM = SK.P && SK.P.fromMissedTab; SK.P = null; SK.view = wasM ? 'missed' : 'kit'; renderMain(); },
+    end: function () { clearTimeout(advanceTimer); SK.stopSpeech(); SK.voiceAbort(); defFix = null; var wasM = SK.P && SK.P.fromMissedTab; SK.P = null; SK.view = wasM ? 'missed' : 'kit'; renderMain(); },
     again: function () { startPractice(null, !!(SK.P && SK.P.fromMissedTab)); },
     practiceMissed: function () { var m = SK.P.results.filter(function (r) { return !r.ok; }).map(function (r) { return r.w; }); startPractice(m, !!(SK.P && SK.P.fromMissedTab)); },
-    back: function () { var wasM = SK.P && SK.P.fromMissedTab; SK.P = null; SK.view = wasM ? 'missed' : 'kit'; renderMain(); }
+    back: function () { SK.voiceAbort(); var wasM = SK.P && SK.P.fromMissedTab; SK.P = null; SK.view = wasM ? 'missed' : 'kit'; renderMain(); }
   };
 
   document.addEventListener('click', function (e) {
-    if (e.target.id === 'tabKitsBtn') { SK.stopSpeech(); SK.P = null; confirmDel = false; SK.view = 'kit'; renderMain(); return; }
-    if (e.target.id === 'tabMissedBtn') { SK.stopSpeech(); SK.P = null; confirmDel = false; SK.view = 'missed'; renderMain(); return; }
+    if (e.target.id === 'tabKitsBtn') { SK.stopSpeech(); SK.voiceAbort(); SK.P = null; confirmDel = false; SK.view = 'kit'; renderMain(); return; }
+    if (e.target.id === 'tabMissedBtn') { SK.stopSpeech(); SK.voiceAbort(); SK.P = null; confirmDel = false; SK.view = 'missed'; renderMain(); return; }
     if (e.target.id === 'testVoiceBtn') { SK.speak(['Welcome to Spelling Kits. Spell the word beaumontage.']); return; }
     var t = e.target.closest('[data-act]'); if (!t) return;
     var row = t.closest('[data-id]'), fn = H[t.dataset.act];
@@ -754,7 +751,7 @@
     else if (t.id === 'ownDef' && defFix) defFix.own = t.value;
     else if (t.id === 'kitName') { var k = curKit(); if (k) { k.name = t.value.trim() || 'Untitled kit'; touch(k); renderKits(); } }
     else if (t.id === 'rate') { SK.prefs.rate = +t.value; SK.savePrefs(); }
-    else if (t.id === 'answer' && SK.P) { SK.P.voice = false; if (SK.V.on) { SK.voiceAbort(); SK.V.note = 'Stopped listening because you typed.'; SK.renderVoice(); } }
+    else if (t.id === 'answer' && SK.P) { SK.P.voice = false; }
   });
 
   document.addEventListener('change', function (e) {
@@ -794,7 +791,6 @@
     } else if (f.id === 'answerForm') {
       if (!SK.P) return;
       if (SK.P.stage === 'asking') {
-        SK.voiceAbort();
         var v = $('#answer').value;
         if (!v.trim()) { $('#fb').textContent = 'Type or spell aloud your answer first, or choose I don’t know.'; return; }
         SK.stopSpeech(); finishWord(v, false, !!SK.P.voice);
@@ -812,41 +808,173 @@
     var isInput = a && (a.tagName === 'INPUT' || a.tagName === 'TEXTAREA' || a.tagName === 'SELECT');
     if (e.altKey && e.code === 'KeyV' && SK.P.stage === 'asking') {
       e.preventDefault();
-      if (SK.V.on) SK.voiceStop(); else SK.voiceStart(false);
+      if (SK.V.on) SK.voiceStop(); else SK.voiceStart();
     } else if (!isInput && (e.code === 'KeyV' || e.key === ' ') && SK.P.stage === 'asking') {
       e.preventDefault();
-      if (SK.V.on) SK.voiceStop(); else SK.voiceStart(false);
+      if (SK.V.on) SK.voiceStop(); else SK.voiceStart();
     }
   });
 
-  /* ---------- Popular Kits Library ---------- */
+  /* ---------- Popular Kits Library & 791-Page CWL PDF Parser ---------- */
   var libTab = 'One Bee';
+  var cwlLetter = 'A';
   var newKitForm = $('#newKit');
   if (newKitForm && window.SK_LIBRARY) {
     newKitForm.insertAdjacentHTML('afterend', '<button type="button" class="btn lib-btn" id="openLibBtn">Browse Popular Kits</button>');
   }
 
+  function parseFullCWLPdfText(rawText) {
+    var lines = String(rawText || '').split(/\r?\n/).map(function (l) { return l.trim(); }).filter(Boolean);
+    var skipLine = /^(2004 Scripps National Spelling Bee|Consolidated Word List|Words Appearing|Page \d+ of \d+)/i;
+    var posRe = /^(n|v|adj|adv|pron|prep|conj|interj|n pl|pron pl|adj\/adv|v\/n)$/i;
+    var pronRe = /^\/.*\/$/;
+    var originRe = /^(L|Gk|F|E|It|Sp|G|D|Ar|Skt|Jpn|Chin|Russ|Heb|ON|AF|OProv|Catal|Pg|Hindi|Malay|Tupi|Nahuatl|Algonquian|ISV|Ecf|Ecff|Gmc|Celt|IrGael|ScotGael|Sw|Norw|Pol|Czech|Hung|Turk|Per|Tamil|American|British|African|geog|name|imit|acronym|unknown)/;
+
+    var entriesByLetter = {};
+    'ABCDEFGHIJKLMNOPQRSTUVWXYZ'.split('').forEach(function (L) { entriesByLetter[L] = []; });
+    var seen = new Set();
+
+    var cur = null;
+    function flushCur() {
+      if (!cur || !cur.word) return;
+      var w = cur.word.replace(/^\\+/, '').trim();
+      var first = w.charAt(0).toUpperCase();
+      if (!entriesByLetter[first]) return;
+      var key = w.toLowerCase();
+      if (seen.has(key)) return;
+      seen.add(key);
+
+      var bodyLines = cur.body.filter(function (b) { return !skipLine.test(b) && !pronRe.test(b); });
+      var origin = '';
+      if (bodyLines.length && originRe.test(bodyLines[0]) && bodyLines[0].length < 45 && !/[.!?]$/.test(bodyLines[0])) {
+        origin = bodyLines.shift().replace(/\$/g, '');
+      }
+      var fullText = bodyLines.join(' ').replace(/\s+/g, ' ').trim();
+      var def = fullText, sen = '';
+      var splitMatch = fullText.match(/^(.*?\.)\s+([A-Z“"'].*[.!?]["”']?)$/);
+      if (splitMatch && splitMatch[2].toLowerCase().indexOf(w.toLowerCase().slice(0, 4)) !== -1) {
+        def = splitMatch[1].trim();
+        sen = splitMatch[2].trim();
+      }
+      entriesByLetter[first].push({
+        word: w,
+        pos: cur.pos || '',
+        origin: origin,
+        definition: def,
+        sentence: sen
+      });
+    }
+
+    for (var i = 0; i < lines.length; i++) {
+      var line = lines[i];
+      if (skipLine.test(line)) continue;
+      var next = lines[i + 1] || '';
+      var isHeadword = /^[A-Za-zÀ-ÖØ-öø-ÿ][A-Za-zÀ-ÖØ-öø-ÿ'-]{1,35}$/.test(line) &&
+        (posRe.test(next) || pronRe.test(next) || /^[A-Za-zÀ-ÖØ-öø-ÿ][A-Za-zÀ-ÖØ-öø-ÿ'-]{1,35}$/.test(next));
+
+      if (isHeadword && !posRe.test(line)) {
+        flushCur();
+        cur = { word: line, pos: '', body: [] };
+        if (posRe.test(next)) {
+          cur.pos = next.toLowerCase();
+          i++;
+        }
+      } else if (cur) {
+        cur.body.push(line);
+      }
+    }
+    flushCur();
+
+    var built = [];
+    var BATCH = 250;
+    'ABCDEFGHIJKLMNOPQRSTUVWXYZ'.split('').forEach(function (L) {
+      var list = entriesByLetter[L];
+      list.sort(function (a, b) { return a.word.localeCompare(b.word); });
+      for (var k = 0; k < list.length; k += BATCH) {
+        var part = Math.floor(k / BATCH) + 1;
+        var slice = list.slice(k, k + BATCH);
+        built.push({
+          id: 'cwl-2004-' + L.toLowerCase() + '-' + part,
+          tier: '2004 CWL',
+          letter: L,
+          name: '2004 CWL: Letter ' + L + ' (Part ' + part + ')',
+          range: slice[0].word + ' – ' + slice[slice.length - 1].word,
+          words: slice
+        });
+      }
+    });
+    return built;
+  }
+
   function openLibrary() {
     var existing = $('#libModal');
     if (existing) existing.remove();
-    var tiers = ['One Bee', 'Two Bee', 'Three Bee'];
-    var packs = (window.SK_LIBRARY || []).filter(function (p) { return p.tier === libTab; });
+    var tiers = ['One Bee', 'Two Bee', 'Three Bee', '2004 CWL'];
+    var allPacks = (window.SK_LIBRARY || []).concat(cwlPacks);
+    var packs = allPacks.filter(function (p) {
+      if (p.tier !== libTab) return false;
+      if (libTab === '2004 CWL') return p.letter === cwlLetter;
+      return true;
+    });
     var installedNames = new Set(kits.map(function (k) { return nz(k.name); }));
+
+    var letters = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ'.split('');
+    var letterBar = libTab === '2004 CWL'
+      ? '<div class="cwl-filter">' +
+          '<div class="cwl-filter-left">' +
+            '<label class="lbl-inline" for="cwlLetterSel">Letter:</label>' +
+            '<select id="cwlLetterSel">' + letters.map(function (L) {
+              var count = allPacks.filter(function (p) { return p.tier === '2004 CWL' && p.letter === L; }).length;
+              return '<option value="' + L + '"' + (L === cwlLetter ? ' selected' : '') + '>Letter ' + L + ' (' + count + (count === 1 ? ' part' : ' parts') + ')</option>';
+            }).join('') + '</select>' +
+          '</div>' +
+          '<div>' +
+            '<label class="btn primary" for="cwlPdfInput">' + (cwlPacks.length ? 'Reload full_cwl.pdf' : 'Load full_cwl.pdf (All 791 Pages)') + '</label>' +
+            '<input class="sr" id="cwlPdfInput" type="file" accept=".pdf,application/pdf">' +
+          '</div>' +
+        '</div>'
+      : '';
+
+    var emptyCwlMsg = '<p class="hint">Click <b>Load full_cwl.pdf (All 791 Pages)</b> above and select your <code>full_cwl.pdf</code> file once. Your browser will automatically organize all 24,000+ words alphabetically from <b>Letter A (Part 1)</b> through <b>Letter Z</b> with definitions, origins, and sample sentences included!</p>';
 
     var html = '<div class="modal-backdrop" id="libModal">' +
       '<div class="modal" role="dialog" aria-modal="true" aria-labelledby="libTitle">' +
-        '<div class="modal-head"><h2 id="libTitle">2027 Words of the Champions</h2><button type="button" class="btn quiet" id="closeLibBtn">Close</button></div>' +
+        '<div class="modal-head"><h2 id="libTitle">Popular Spelling Kits</h2><button type="button" class="btn quiet" id="closeLibBtn">Close</button></div>' +
         '<div class="modal-tabs">' + tiers.map(function (t) {
           return '<button type="button" data-lib-tab="' + t + '"' + (t === libTab ? ' class="on"' : '') + '>' + t + '</button>';
         }).join('') + '</div>' +
-        '<div class="modal-body">' + packs.map(function (p) {
+        letterBar +
+        '<div class="modal-body">' + (packs.length ? packs.map(function (p) {
           var already = installedNames.has(nz(p.name));
-          return '<div class="lib-card"><div><strong>' + esc(p.name) + '</strong><span>' + p.words.length + ' words · ' + esc(p.range) + '</span></div>' +
+          var hasClues = p.words.some(function (w) { return typeof w === 'object' && w.definition; });
+          return '<div class="lib-card"><div><strong>' + esc(p.name) + '</strong><span>' + p.words.length + ' words · ' + esc(p.range) + (hasClues ? ' · Includes clues' : '') + '</span></div>' +
             '<button type="button" class="btn' + (already ? '' : ' primary') + '" data-lib-add="' + esc(p.id) + '">' + (already ? 'Added (Add copy)' : 'Download to Kits') + '</button></div>';
-        }).join('') + '</div>' +
+        }).join('') : (libTab === '2004 CWL' ? emptyCwlMsg : '<p class="hint">No parts found.</p>')) + '</div>' +
       '</div></div>';
     document.body.insertAdjacentHTML('beforeend', html);
   }
+
+  document.addEventListener('change', function (e) {
+    if (e.target.id === 'cwlLetterSel') {
+      cwlLetter = e.target.value;
+      openLibrary();
+    } else if (e.target.id === 'cwlPdfInput' && e.target.files && e.target.files[0]) {
+      var file = e.target.files[0];
+      var body = $('#libModal .modal-body');
+      if (body) body.innerHTML = '<p class="hint pulse">Parsing all 791 pages of ' + esc(file.name) + '… This takes about 5–10 seconds.</p>';
+      file.arrayBuffer().then(SK.pdfToText).then(function (txt) {
+        cwlPacks = parseFullCWLPdfText(txt);
+        saveCWL();
+        openLibrary();
+        var totalW = cwlPacks.reduce(function (acc, p) { return acc + p.words.length; }, 0);
+        setStatus('Loaded ' + totalW.toLocaleString() + ' words across ' + cwlPacks.length + ' alphabetical CWL parts!');
+      }).catch(function () {
+        openLibrary();
+        setStatus('Could not parse ' + file.name + '.');
+      });
+      e.target.value = '';
+    }
+  });
 
   document.addEventListener('click', function (e) {
     if (e.target.id === 'openLibBtn') { openLibrary(); return; }
@@ -856,14 +984,27 @@
     var addBtn = e.target.closest('[data-lib-add]');
     if (addBtn) {
       var id = addBtn.getAttribute('data-lib-add');
-      var pack = (window.SK_LIBRARY || []).find(function (p) { return p.id === id; });
+      var allPacks = (window.SK_LIBRARY || []).concat(cwlPacks);
+      var pack = allPacks.find(function (p) { return p.id === id; });
       if (!pack) return;
       var newKit = {
         id: uid(),
         name: pack.name,
         created: Date.now(),
         updated: Date.now(),
-        words: pack.words.map(function (w) { return { id: uid(), word: w, pos: '', origin: '', definition: '', sentence: '' }; })
+        words: pack.words.map(function (item) {
+          if (typeof item === 'string') {
+            return { id: uid(), word: item, pos: '', origin: '', definition: '', sentence: '' };
+          }
+          return {
+            id: uid(),
+            word: item.word,
+            pos: item.pos || '',
+            origin: item.origin || '',
+            definition: item.definition || '',
+            sentence: item.sentence || ''
+          };
+        })
       };
       kits.push(newKit);
       kitId = newKit.id;
