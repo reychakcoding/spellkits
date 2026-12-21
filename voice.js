@@ -225,6 +225,7 @@
     rec: null,
     on: false,
     userStopped: false,
+    netRetries: 0,
     savedChunks: [],
     finals: '',
     interim: '',
@@ -246,7 +247,7 @@
     'not-allowed': 'Microphone access is blocked. Allow the microphone for this site in your browser settings.',
     'service-not-allowed': 'Speech recognition is blocked in this browser. Try Chrome, Edge or Safari.',
     'audio-capture': 'No microphone was found. Connect one, then try again.',
-    'network': 'Speech recognition could not reach its service. Check your internet connection.',
+    'network': 'Speech recognition had a connection hiccup. Check your internet or try again.',
     'language-not-supported': 'This browser cannot recognize American English speech.'
   };
 
@@ -256,6 +257,7 @@
   function bindRecognitionEvents(r) {
     r.onresult = function (e) {
       if (V.rec !== r) return;
+      V.netRetries = 0;
       var sessionFinals = [], interimChunks = [];
       for (var i = 0; i < e.results.length; i++) {
         var res = e.results[i];
@@ -289,6 +291,15 @@
 
     r.onerror = function (e) {
       if (V.rec !== r || e.error === 'aborted' || e.error === 'no-speech') return;
+      if (e.error === 'network') {
+        var cleanHeard = V.heard.replace(DONE_RE, '').trim();
+        var hasLetters = !!SK.normalizeSpelledLetters(cleanHeard);
+        if (V.userStopped || hasLetters) return;
+        if (V.netRetries < 1) {
+          V.netRetries++;
+          return;
+        }
+      }
       V.err = VOICE_ERRORS[e.error] || 'Spell Aloud stopped due to a speech recognition error.';
       V.userStopped = true;
     };
@@ -322,7 +333,7 @@
     var r = new SR();
     r.lang = 'en-US'; r.interimResults = true; r.maxAlternatives = 3; r.continuous = true;
     V = {
-      rec: r, on: true, userStopped: false, savedChunks: [],
+      rec: r, on: true, userStopped: false, netRetries: 0, savedChunks: [],
       finals: '', interim: '', heard: '', note: '', err: '',
       wordIndex: P.i, silence: null, cap: null, settle: null
     };
@@ -344,7 +355,7 @@
     clearTimeout(V.silence);
     try { V.rec.stop(); } catch (e) {}
     var r = V.rec; clearTimeout(V.settle);
-    V.settle = setTimeout(function () { if (V.rec === r) finishVoice(); }, 1200);
+    V.settle = setTimeout(function () { if (V.rec === r) finishVoice(); }, 1000);
   };
 
   SK.voiceAbort = function () {
@@ -363,7 +374,8 @@
     var letters = SK.normalizeSpelledLetters(cleanHeard), inp = $('#answer');
     if (!P || SK.view !== 'practice' || P.stage !== 'asking' || P.i !== V.wordIndex || !inp) { SK.renderVoice(); return; }
     if (letters) { inp.value = letters; P.voice = true; }
-    if (V.err) { SK.renderVoice(); voiceSay(V.err); return; }
+    if (V.err && !letters) { SK.renderVoice(); voiceSay(V.err); return; }
+    V.err = '';
     if (!letters) {
       V.note = V.heard ? 'That did not sound like letters. Say one letter at a time.' : 'No letters were heard. Click Spell Aloud or press Space to try again.';
       SK.renderVoice(); voiceSay(V.note);
