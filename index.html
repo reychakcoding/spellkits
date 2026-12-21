@@ -1,0 +1,68 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Spelling Kits</title>
+  <script>
+    try {
+      var t = localStorage.getItem('spellkits.theme');
+      if (t === 'light' || t === 'dark') document.documentElement.setAttribute('data-theme', t);
+    } catch (e) {}
+  </script>
+  <link rel="preconnect" href="https://googleapis.com">
+  <link rel="preconnect" href="https://gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://googleapis.com">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+<div class="shell">
+  <header class="top">
+    <div class="brand">
+      <svg class="mark" viewBox="0 0 26 26" fill="none" aria-hidden="true">
+        <rect x="2" y="9" width="3.4" height="8" rx="1.7" fill="currentColor"></rect>
+        <rect x="8" y="4" width="3.4" height="18" rx="1.7" fill="currentColor"></rect>
+        <rect x="14" y="7" width="3.4" height="12" rx="1.7" fill="currentColor"></rect>
+        <rect x="20" y="10.5" width="3.4" height="5" rx="1.7" fill="currentColor"></rect>
+      </svg>
+      <h1>Spelling Kits</h1>
+    </div>
+    <p class="sub">Hear the word, ask for clues, type or spell aloud.</p>
+  </header>
+
+  <div id="status" class="status" role="status" aria-live="polite"></div>
+
+  <div class="layout">
+    <aside class="kits" aria-label="Your kits">
+      <h2>Kits</h2>
+      <ul id="kitList"></ul>
+      <form id="newKit" autocomplete="off">
+        <label class="sr" for="newKitName">New kit name</label>
+        <input id="newKitName" type="text" placeholder="New kit name" maxlength="60">
+        <button class="btn" type="submit">Create</button>
+      </form>
+
+      <section class="kit-settings" aria-label="Voice and appearance">
+        <label for="voiceSel">Narrator voice</label>
+        <select id="voiceSel" aria-describedby="voiceHint">
+          <option value="">Default (American English)</option>
+        </select>
+        <button type="button" class="btn quiet" id="testVoiceBtn" style="margin-top:6px; padding-left:0;">Preview voice</button>
+        <p class="hint" id="voiceHint">Tip: Open in Microsoft Edge for natural US neural voices (Aria, Jenny, Andrew).</p>
+
+        <span class="settings-label">Appearance</span>
+        <div class="theme" role="group" aria-label="Color theme" id="themeSel">
+          <button type="button" data-theme-opt="system" aria-pressed="true">System</button>
+          <button type="button" data-theme-opt="light" aria-pressed="false">Light</button>
+          <button type="button" data-theme-opt="dark" aria-pressed="false">Dark</button>
+        </div>
+      </section>
+    </aside>
+
+    <main id="main"></main>
+  </div>
+</div>
+
+<script src="app.js"></script>
+</body>
+</html>
