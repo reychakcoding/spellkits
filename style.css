@@ -55,6 +55,15 @@ button, input, select, textarea { font: inherit; color: inherit; }
 .status { min-height: 40px; display: flex; align-items: center; gap: 8px; color: var(--muted); font-size: 14px; padding-block: 6px; }
 .layout { display: grid; grid-template-columns: 220px minmax(0, 1fr); gap: 32px; align-items: start; }
 
+/* Sidebar Navigation Tabs */
+.nav-tabs { display: grid; grid-template-columns: 1fr 1fr; gap: 4px; padding: 3px; background: var(--surface); border: 1px solid var(--line); border-radius: 8px; margin-bottom: 16px; }
+.nav-tab { display: inline-flex; align-items: center; justify-content: center; gap: 6px; border: 0; background: transparent; border-radius: 6px; padding: 7px 8px; font-size: 13.5px; font-weight: 500; color: var(--muted); cursor: pointer; }
+.nav-tab:hover { color: var(--ink); }
+.nav-tab.on { background: var(--accent-soft); color: var(--accent); font-weight: 600; }
+.nav-badge { font: 600 11px/1 var(--font-mono); padding: 2px 6px; border-radius: 999px; background: var(--bad-soft); color: var(--bad); }
+.nav-tab.on .nav-badge { background: var(--accent); color: var(--on-accent); }
+.missed-origin { font-size: 12px; color: var(--muted); margin-top: 2px; }
+
 /* kit list */
 .kits h2 { font: 600 12px/1 var(--font-ui); letter-spacing: 0.09em; text-transform: uppercase; color: var(--muted); margin-bottom: 10px; }
 .kits ul { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 2px; }
@@ -203,20 +212,6 @@ kbd { font: 500 12px/1 var(--font-mono); padding: 2px 5px; border: 1px solid var
 .misslist { list-style: none; margin: 0; padding: 0; border-top: 1px solid var(--line); }
 .misslist li { display: flex; flex-wrap: wrap; gap: 4px 18px; align-items: baseline; padding: 10px 0; border-bottom: 1px solid var(--line); }
 
-@media (max-width: 760px) {
-  .layout { grid-template-columns: minmax(0, 1fr); gap: 18px; }
-  .kits ul { flex-direction: row; overflow-x: auto; padding-bottom: 4px; }
-  .kitbtn { white-space: nowrap; width: auto; border: 1px solid var(--line); }
-  .kitbtn.on { box-shadow: none; border-color: var(--accent); }
-  .row { flex-direction: column; gap: 6px; }
-  .rowact { justify-content: flex-start; max-width: none; }
-  .clue { grid-template-columns: minmax(0, 1fr) auto; }
-  .clue dt { grid-column: 1 / -1; }
-  .card { padding: 18px; }
-  .edit .two { grid-template-columns: 1fr; }
-  .kitname { font-size: 26px; }
-}
-@media (prefers-reduced-motion: reduce) { .pulse, .mic .dot, .voicelive .dot { animation: none; } }
 /* Popular Kits Library Modal */
 .lib-btn { width: 100%; margin-top: 10px; border-color: var(--accent); color: var(--accent); font-weight: 600; }
 .lib-btn:hover { background: var(--accent-soft); }
@@ -232,11 +227,17 @@ kbd { font: 500 12px/1 var(--font-mono); padding: 2px 5px; border: 1px solid var
 .lib-card strong { font: 600 16px var(--font-ui); display: block; }
 .lib-card span { font-size: 13px; color: var(--muted); }
 
-/* Sidebar Navigation Tabs (My Kits vs. Missed Words) */
-.nav-tabs { display: grid; grid-template-columns: 1fr 1fr; gap: 4px; padding: 3px; background: var(--surface); border: 1px solid var(--line); border-radius: 8px; margin-bottom: 16px; }
-.nav-tab { display: inline-flex; align-items: center; justify-content: center; gap: 6px; border: 0; background: transparent; border-radius: 6px; padding: 7px 8px; font-size: 13.5px; font-weight: 500; color: var(--muted); cursor: pointer; }
-.nav-tab:hover { color: var(--ink); }
-.nav-tab.on { background: var(--accent-soft); color: var(--accent); font-weight: 600; }
-.nav-badge { font: 600 11px/1 var(--font-mono); padding: 2px 6px; border-radius: 999px; background: var(--bad-soft); color: var(--bad); }
-.nav-tab.on .nav-badge { background: var(--accent); color: var(--on-accent); }
-.missed-origin { font-size: 12px; color: var(--muted); margin-top: 2px; }
+@media (max-width: 760px) {
+  .layout { grid-template-columns: minmax(0, 1fr); gap: 18px; }
+  .kits ul { flex-direction: row; overflow-x: auto; padding-bottom: 4px; }
+  .kitbtn { white-space: nowrap; width: auto; border: 1px solid var(--line); }
+  .kitbtn.on { box-shadow: none; border-color: var(--accent); }
+  .row { flex-direction: column; gap: 6px; }
+  .rowact { justify-content: flex-start; max-width: none; }
+  .clue { grid-template-columns: minmax(0, 1fr) auto; }
+  .clue dt { grid-column: 1 / -1; }
+  .card { padding: 18px; }
+  .edit .two { grid-template-columns: 1fr; }
+  .kitname { font-size: 26px; }
+}
+@media (prefers-reduced-motion: reduce) { .pulse, .mic .dot, .voicelive .dot { animation: none; } }
