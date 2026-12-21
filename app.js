@@ -638,4 +638,62 @@
   renderKits();
   renderMain();
   SK.fillVoiceSelect();
+    /* ---------- Popular Kits Library ---------- */
+  var libTab = 'One Bee';
+  var newKitForm = $('#newKit');
+  if (newKitForm && window.SK_LIBRARY) {
+    newKitForm.insertAdjacentHTML('afterend', '<button type="button" class="btn lib-btn" id="openLibBtn">Browse Popular Kits</button>');
+  }
+
+  function openLibrary() {
+    var existing = $('#libModal');
+    if (existing) existing.remove();
+    var tiers = ['One Bee', 'Two Bee', 'Three Bee'];
+    var packs = (window.SK_LIBRARY || []).filter(function (p) { return p.tier === libTab; });
+    var installedNames = new Set(kits.map(function (k) { return nz(k.name); }));
+
+    var html = '<div class="modal-backdrop" id="libModal">' +
+      '<div class="modal" role="dialog" aria-modal="true" aria-labelledby="libTitle">' +
+        '<div class="modal-head"><h2 id="libTitle">2027 Words of the Champions</h2><button type="button" class="btn quiet" id="closeLibBtn">Close</button></div>' +
+        '<div class="modal-tabs">' + tiers.map(function (t) {
+          return '<button type="button" data-lib-tab="' + t + '"' + (t === libTab ? ' class="on"' : '') + '>' + t + '</button>';
+        }).join('') + '</div>' +
+        '<div class="modal-body">' + packs.map(function (p) {
+          var already = installedNames.has(nz(p.name));
+          return '<div class="lib-card"><div><strong>' + esc(p.name) + '</strong><span>' + p.words.length + ' words · ' + esc(p.range) + '</span></div>' +
+            '<button type="button" class="btn' + (already ? '' : ' primary') + '" data-lib-add="' + esc(p.id) + '">' + (already ? 'Added (Add copy)' : 'Download to Kits') + '</button></div>';
+        }).join('') + '</div>' +
+      '</div></div>';
+    document.body.insertAdjacentHTML('beforeend', html);
+  }
+
+  document.addEventListener('click', function (e) {
+    if (e.target.id === 'openLibBtn') { openLibrary(); return; }
+    if (e.target.id === 'closeLibBtn' || e.target.id === 'libModal') { var m = $('#libModal'); if (m) m.remove(); return; }
+    var tabBtn = e.target.closest('[data-lib-tab]');
+    if (tabBtn) { libTab = tabBtn.getAttribute('data-lib-tab'); openLibrary(); return; }
+    var addBtn = e.target.closest('[data-lib-add]');
+    if (addBtn) {
+      var id = addBtn.getAttribute('data-lib-add');
+      var pack = (window.SK_LIBRARY || []).find(function (p) { return p.id === id; });
+      if (!pack) return;
+      var newKit = {
+        id: uid(),
+        name: pack.name,
+        created: Date.now(),
+        updated: Date.now(),
+        words: pack.words.map(function (w) { return { id: uid(), word: w, pos: '', origin: '', definition: '', sentence: '' }; })
+      };
+      kits.push(newKit);
+      kitId = newKit.id;
+      SK.view = 'kit';
+      SK.P = null;
+      touch(newKit);
+      renderKits();
+      renderMain();
+      openLibrary();
+      setStatus('Downloaded "' + pack.name + '" (' + pack.words.length + ' words) to your kits.');
+    }
+  });
+
 })();
