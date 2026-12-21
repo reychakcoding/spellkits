@@ -152,7 +152,6 @@
     return /^\p{L}$/u.test(t) ? t : '';
   }
 
-  /* Fixes Chrome/Edge overlapping final chunks (e.g., "b e a u" + "a u m o n t a g e" -> "b e a u m o n t a g e") */
   function mergeChunks(chunks) {
     var merged = [];
     chunks.forEach(function (chunk) {
@@ -161,12 +160,10 @@
       if (!merged.length) { merged = words; return; }
       var lowMerged = merged.map(function (w) { return w.toLowerCase(); });
       var lowWords = words.map(function (w) { return w.toLowerCase(); });
-      // Skip if the new chunk is an exact repeat of the tail
       if (lowMerged.length >= lowWords.length &&
           lowMerged.slice(-lowWords.length).join(' ') === lowWords.join(' ')) {
         return;
       }
-      // Find longest suffix of merged that matches prefix of new chunk
       var overlap = 0;
       var maxCheck = Math.min(lowMerged.length, lowWords.length);
       for (var k = maxCheck; k >= 1; k--) {
@@ -224,79 +221,134 @@
   SK.hasTTS = hasTTS;
   SK.MIC_SVG = '<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="8.5" y="2.5" width="7" height="12" rx="3.5" fill="currentColor"/><path d="M5.5 11a6.5 6.5 0 0 0 13 0M12 17.5V21M8.5 21h7" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>';
 
-  var V = { rec: null, on: false, finals: '', interim: '', heard: '', note: '', err: '', wordIndex: -1, silence: null, cap: null, settle: null };
+  var V = {
+    rec: null,
+    on: false,
+    userStopped: false,
+    savedChunks: [],
+    finals: '',
+    interim: '',
+    heard: '',
+    note: '',
+    err: '',
+    wordIndex: -1,
+    silence: null,
+    cap: null,
+    settle: null
+  };
   SK.V = V;
+
+  var PAUSE_AFTER_LETTERS_MS = 4500;
+  var PAUSE_BEFORE_START_MS = 9000;
 
   var VOICE_ERRORS = {
     'not-allowed': 'Microphone access is blocked. Allow the microphone for this site in your browser settings.',
     'service-not-allowed': 'Speech recognition is blocked in this browser. Try Chrome, Edge or Safari.',
     'audio-capture': 'No microphone was found. Connect one, then try again.',
     'network': 'Speech recognition could not reach its service. Check your internet connection.',
-    'no-speech': 'No speech was heard. Move closer to the microphone and try again.',
     'language-not-supported': 'This browser cannot recognize American English speech.'
   };
 
   function clearVoiceTimers() { clearTimeout(V.silence); clearTimeout(V.cap); clearTimeout(V.settle); }
   function voiceSay(msg) { var el = $('#voiceSay'); if (el) el.textContent = msg; }
 
-  SK.voiceStart = function () {
-    var P = SK.P;
-    if (!SK.hasSR) { V.err = 'Spell Aloud is not available in this browser.'; SK.renderVoice(); return; }
-    if (!P || SK.view !== 'practice' || P.stage !== 'asking' || V.on) return;
-    SK.stopPronouncer();
-    var r = new SR();
-    r.lang = 'en-US'; r.interimResults = true; r.maxAlternatives = 3; r.continuous = true;
-    V = { rec: r, on: true, finals: '', interim: '', heard: '', note: '', err: '', wordIndex: P.i, silence: null, cap: null, settle: null };
-    SK.V = V;
-
+  function bindRecognitionEvents(r) {
     r.onresult = function (e) {
       if (V.rec !== r) return;
-      var finalChunks = [], interimChunks = [];
+      var sessionFinals = [], interimChunks = [];
       for (var i = 0; i < e.results.length; i++) {
         var res = e.results[i];
-        if (res.isFinal) finalChunks.push(bestAlternative(res));
+        if (res.isFinal) sessionFinals.push(bestAlternative(res));
         else if (res[0]) interimChunks.push(res[0].transcript);
       }
-      V.finals = mergeChunks(finalChunks);
+
+      var allFinals = V.savedChunks.concat(sessionFinals);
+      V.finals = mergeChunks(allFinals);
       V.interim = mergeChunks(interimChunks);
       V.heard = mergeChunks([V.finals, V.interim]);
 
-      var letters = SK.normalizeSpelledLetters(V.heard), inp = $('#answer');
+      var doneEarly = /\b(done|submit|finished)\s*$/i.test(V.heard);
+      var cleanHeard = V.heard.replace(/\b(done|submit|finished)\s*$/i, '').trim();
+
+      var letters = SK.normalizeSpelledLetters(cleanHeard), inp = $('#answer');
       if (inp && SK.P && SK.P.i === V.wordIndex && SK.P.stage === 'asking') {
         inp.value = letters;
         SK.P.voice = true;
       }
       SK.renderVoice();
+
+      if (doneEarly && letters) {
+        SK.voiceStop();
+        return;
+      }
+
       clearTimeout(V.silence);
-      V.silence = setTimeout(SK.voiceStop, letters ? 2200 : 7000);
+      V.silence = setTimeout(SK.voiceStop, letters ? PAUSE_AFTER_LETTERS_MS : PAUSE_BEFORE_START_MS);
     };
 
     r.onerror = function (e) {
-      if (V.rec !== r || e.error === 'aborted') return;
+      if (V.rec !== r || e.error === 'aborted' || e.error === 'no-speech') return;
       V.err = VOICE_ERRORS[e.error] || 'Spell Aloud stopped due to a speech recognition error.';
+      V.userStopped = true;
     };
 
-    r.onend = function () { if (V.rec === r) finishVoice(); };
+    r.onend = function () {
+      if (V.rec !== r) return;
+      if (V.on && !V.userStopped && !V.err && SK.P && SK.view === 'practice' && SK.P.stage === 'asking' && SK.P.i === V.wordIndex) {
+        if (V.heard) V.savedChunks = [V.heard];
+        var nextRec = new SR();
+        nextRec.lang = 'en-US';
+        nextRec.interimResults = true;
+        nextRec.maxAlternatives = 3;
+        nextRec.continuous = true;
+        V.rec = nextRec;
+        bindRecognitionEvents(nextRec);
+        try {
+          nextRec.start();
+          return;
+        } catch (err) {}
+      }
+      finishVoice();
+    };
+  }
+
+  SK.voiceStart = function () {
+    var P = SK.P;
+    if (!SK.hasSR) { V.err = 'Spell Aloud is not available in this browser.'; SK.renderVoice(); return; }
+    if (!P || SK.view !== 'practice' || P.stage !== 'asking' || V.on) return;
+    SK.stopPronouncer();
+
+    var r = new SR();
+    r.lang = 'en-US'; r.interimResults = true; r.maxAlternatives = 3; r.continuous = true;
+    V = {
+      rec: r, on: true, userStopped: false, savedChunks: [],
+      finals: '', interim: '', heard: '', note: '', err: '',
+      wordIndex: P.i, silence: null, cap: null, settle: null
+    };
+    SK.V = V;
+    bindRecognitionEvents(r);
 
     try { r.start(); } catch (err) {
       V.on = false; V.rec = null; V.err = 'The microphone could not start. Try again.'; SK.renderVoice(); return;
     }
-    V.silence = setTimeout(SK.voiceStop, 7000);
+    V.silence = setTimeout(SK.voiceStop, PAUSE_BEFORE_START_MS);
     V.cap = setTimeout(SK.voiceStop, 60000);
     SK.renderVoice();
-    voiceSay('Listening. Spell the word one letter at a time.');
+    voiceSay('Listening. Take your time spelling, or say "done" when finished.');
   };
 
   SK.voiceStop = function () {
     if (!V.on || !V.rec) return;
+    V.userStopped = true;
     clearTimeout(V.silence);
     try { V.rec.stop(); } catch (e) {}
     var r = V.rec; clearTimeout(V.settle);
-    V.settle = setTimeout(function () { if (V.rec === r) finishVoice(); }, 1800);
+    V.settle = setTimeout(function () { if (V.rec === r) finishVoice(); }, 1500);
   };
 
   SK.voiceAbort = function () {
     if (!V.on) return;
+    V.userStopped = true;
     var r = V.rec; V.rec = null; V.on = false; clearVoiceTimers();
     try { r.abort(); } catch (e) {}
     SK.renderVoice();
@@ -305,7 +357,9 @@
   function finishVoice() {
     if (!V.rec) return;
     V.rec = null; V.on = false; clearVoiceTimers();
-    var P = SK.P, letters = SK.normalizeSpelledLetters(V.heard), inp = $('#answer');
+    var P = SK.P;
+    var cleanHeard = V.heard.replace(/\b(done|submit|finished)\s*$/i, '').trim();
+    var letters = SK.normalizeSpelledLetters(cleanHeard), inp = $('#answer');
     if (!P || SK.view !== 'practice' || P.stage !== 'asking' || P.i !== V.wordIndex || !inp) { SK.renderVoice(); return; }
     if (letters) { inp.value = letters; P.voice = true; }
     if (V.err) { SK.renderVoice(); voiceSay(V.err); return; }
@@ -337,7 +391,7 @@
     }
     b.disabled = !V.on && !(SK.P && SK.P.stage === 'asking');
     var html = '';
-    if (V.on) html += '<div class="vstate"><span class="dot" aria-hidden="true"></span>' + (V.heard ? 'Listening… pause when you are done' : 'Listening… spell the word one letter at a time') + '</div>';
+    if (V.on) html += '<div class="vstate"><span class="dot" aria-hidden="true"></span>' + (V.heard ? 'Listening… pause 4.5s or say "done" when finished' : 'Listening… take your time spelling letter by letter') + '</div>';
     if (V.heard) html += '<div class="heard"><span class="splabel">Heard</span> ' + esc(V.finals) + (V.interim ? ' <i>' + esc(V.interim) + '</i>' : '') + '</div>';
     if (!V.on && (V.err || V.note)) html += '<div class="vnote' + (V.err ? ' err' : '') + '">' + esc(V.err || V.note) + '</div>';
     live.innerHTML = html;
@@ -346,6 +400,7 @@
   SK.voiceResetForWord = function () {
     SK.voiceAbort();
     V.heard = V.finals = V.interim = V.note = V.err = '';
+    V.savedChunks = [];
     SK.renderVoice();
     voiceSay('');
   };
