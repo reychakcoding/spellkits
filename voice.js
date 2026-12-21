@@ -51,16 +51,21 @@
 
   SK.speak = function (parts, onDone, rateOverride) {
     if (!hasTTS) { if (onDone) onDone(); return; }
+    // Keep the mic open in the background, just mute transcript capture while TTS speaks!
     if (V.on && !V.skipMode) {
-      SK.voiceAbort();
-      V.note = 'Stopped listening so the microphone does not hear the narrator.';
+      V.muted = true;
       SK.renderVoice();
     }
     speechSynthesis.cancel();
     clearTimeout(speakTimer);
     var v = pickVoice();
     speakTimer = setTimeout(function () {
-      if (!parts.length) { if (onDone) onDone(); return; }
+      if (!parts.length) {
+        V.muted = false;
+        SK.renderVoice();
+        if (onDone) onDone();
+        return;
+      }
       parts.forEach(function (text, i) {
         var u = new SpeechSynthesisUtterance(text);
         if (v) { u.voice = v; u.lang = v.lang; } else u.lang = 'en-US';
@@ -68,7 +73,12 @@
         if (i === parts.length - 1) {
           u.onend = u.onerror = function () {
             setSpeaking(false);
-            if (onDone) onDone();
+            // Tiny 180ms echo tail guard, then unmute instantly with zero hardware wake-up lag
+            setTimeout(function () {
+              V.muted = false;
+              SK.renderVoice();
+              if (onDone) onDone();
+            }, 180);
           };
         }
         speechSynthesis.speak(u);
@@ -126,12 +136,15 @@
   };
   if (hasTTS) speechSynthesis.addEventListener('voiceschanged', SK.fillVoiceSelect);
 
-  /* ---------- Spoken Letters Parser & Deduplication ---------- */
+  /* ---------- Spoken Letters Parser (Single Letters + "B as in Boy" + NATO) ---------- */
   var LETTER_WORDS = {
-    a: ['ay', 'eh'], b: ['bee', 'be'], c: ['see', 'sea', 'cee'], d: ['dee'], e: ['ee'], f: ['eff', 'ef'], g: ['gee', 'jee'],
-    h: ['aitch', 'haitch'], i: ['eye', 'aye'], j: ['jay'], k: ['kay'], l: ['el', 'ell'], m: ['em'], n: ['en'], o: ['oh', 'owe'],
-    p: ['pea', 'pee'], q: ['cue', 'queue'], r: ['are', 'ar'], s: ['ess', 'es'], t: ['tea', 'tee'], u: ['you', 'ewe', 'yew'],
-    v: ['vee'], w: ['dubya'], x: ['ex'], y: ['why', 'wye'], z: ['zee', 'zed']
+    a: ['ay', 'eh', 'alpha'], b: ['bee', 'be', 'bravo'], c: ['see', 'sea', 'cee', 'charlie'], d: ['dee', 'delta'],
+    e: ['ee', 'echo'], f: ['eff', 'ef', 'foxtrot'], g: ['gee', 'jee', 'golf'], h: ['aitch', 'haitch', 'hotel'],
+    i: ['eye', 'aye', 'india'], j: ['jay', 'juliet', 'juliett'], k: ['kay', 'kilo'], l: ['el', 'ell', 'lima'],
+    m: ['em', 'mike'], n: ['en', 'november'], o: ['oh', 'owe', 'oscar'], p: ['pea', 'pee', 'papa'],
+    q: ['cue', 'queue', 'quebec'], r: ['are', 'ar', 'romeo'], s: ['ess', 'es', 'sierra'], t: ['tea', 'tee', 'tango'],
+    u: ['you', 'ewe', 'yew', 'uniform'], v: ['vee', 'victor'], w: ['dubya', 'whiskey'], x: ['ex', 'xray'],
+    y: ['why', 'wye', 'yankee'], z: ['zee', 'zed', 'zulu']
   };
   var LETTER_OF = {};
   Object.keys(LETTER_WORDS).forEach(function (l) {
@@ -185,7 +198,7 @@
   }
 
   function parseSpelled(transcript) {
-    var toks = spelledTokens(transcript), out = '', kept = 0, dropped = 0, times = 1;
+    var toks = spelledTokens(transcript), out = '', kept = 0, dropped = 0, singleLetters = 0, times = 1;
     var low = function (k) { return toks[k] ? toks[k].toLowerCase() : ''; };
 
     for (var i = 0; i < toks.length; i++) {
@@ -193,24 +206,33 @@
       if (SPOKEN_REPEAT[t]) { times = SPOKEN_REPEAT[t]; continue; }
       var ch = letterOf(raw);
       if (ch) {
+        if (low(i + 1) === 'as' && low(i + 2) === 'in' && toks[i + 3]) {
+          i += 3;
+        } else if (low(i + 1) === 'for' && toks[i + 2] && low(i + 2).startsWith(ch)) {
+          i += 2;
+        }
         var j = i + 1;
         if (low(j) === 'with') { j++; if ((low(j) === 'a' || low(j) === 'an') && SPOKEN_ACCENT[low(j + 1)]) j++; }
         if (low(j) === 'accent' && SPOKEN_ACCENT[low(j + 1)]) j++;
         var mark = SPOKEN_ACCENT[low(j)];
         if (mark) { ch = (ch + mark).normalize('NFC'); i = j; if (low(i + 1) === 'accent') i++; }
-        out += ch.repeat(times); kept++; times = 1; continue;
+        out += ch.repeat(times); kept++; singleLetters++; times = 1; continue;
       }
-      if (t in SPOKEN_SYMBOL) { out += SPOKEN_SYMBOL[t]; kept++; times = 1; continue; }
+      if (t in SPOKEN_SYMBOL) { out += SPOKEN_SYMBOL[t]; kept++; singleLetters++; times = 1; continue; }
       if (SPOKEN_FILLER.has(t)) continue;
 
-      // Only allow short 2-3 letter ALL-CAPS clusters (like "CA" or "BBC"), never 4+ letter words
       if (raw.length >= 2 && raw.length <= 3 && /^\p{L}+$/u.test(raw) && raw === raw.toUpperCase() && raw !== raw.toLowerCase()) {
         out += raw.toLowerCase(); kept += raw.length; times = 1; continue;
       }
 
       dropped++; times = 1;
     }
-    return { text: out.replace(/ {2,}/g, ' ').replace(/^ | $/g, '').normalize('NFC'), kept: kept, dropped: dropped };
+    return {
+      text: out.replace(/ {2,}/g, ' ').replace(/^ | $/g, '').normalize('NFC'),
+      kept: kept,
+      dropped: dropped,
+      singleLetters: singleLetters
+    };
   }
 
   SK.normalizeSpelledLetters = function (transcript) { return parseSpelled(transcript).text; };
@@ -220,7 +242,8 @@
   function bestAlternative(result) {
     var best = result[0] ? result[0].transcript : '', bestScore = -Infinity;
     for (var a = 0; a < result.length; a++) {
-      var tr = result[a].transcript, r = parseSpelled(tr), score = r.kept * 2 - r.dropped * 3;
+      var tr = result[a].transcript, r = parseSpelled(tr);
+      var score = r.singleLetters * 4 + r.kept * 2 - r.dropped * 3;
       if (score > bestScore) { best = tr; bestScore = score; }
     }
     return best;
@@ -248,7 +271,7 @@
     return { cmd: '', clean: s };
   }
 
-  /* ---------- Speech Recognition Controller ---------- */
+  /* ---------- Always-On Speech Recognition Controller ---------- */
   var SR = window.SpeechRecognition || window.webkitSpeechRecognition;
   SK.hasSR = typeof SR === 'function';
   SK.hasTTS = hasTTS;
@@ -257,9 +280,11 @@
   var V = {
     rec: null,
     on: false,
+    muted: false,
     skipMode: false,
     userStopped: false,
     netRetries: 0,
+    ignoreBefore: 0,
     savedChunks: [],
     finals: '',
     interim: '',
@@ -267,14 +292,9 @@
     note: '',
     err: '',
     wordIndex: -1,
-    silence: null,
-    cap: null,
     settle: null
   };
   SK.V = V;
-
-  var PAUSE_AFTER_LETTERS_MS = 4500;
-  var PAUSE_BEFORE_START_MS = 9000;
 
   var VOICE_ERRORS = {
     'not-allowed': 'Microphone access is blocked. Allow the microphone for this site in your browser settings.',
@@ -284,15 +304,29 @@
     'language-not-supported': 'This browser cannot recognize American English speech.'
   };
 
-  function clearVoiceTimers() { clearTimeout(V.silence); clearTimeout(V.cap); clearTimeout(V.settle); }
+  function clearVoiceTimers() { clearTimeout(V.settle); }
   function voiceSay(msg) { var el = $('#voiceSay'); if (el) el.textContent = msg; }
+
+  function flushTranscript() {
+    V.savedChunks = [];
+    V.finals = '';
+    V.interim = '';
+    V.heard = '';
+  }
 
   function bindRecognitionEvents(r) {
     r.onresult = function (e) {
       if (V.rec !== r) return;
       V.netRetries = 0;
+
+      // Ignore audio captured while the TTS narrator was speaking!
+      if (V.muted) {
+        V.ignoreBefore = e.results.length;
+        return;
+      }
+
       var sessionFinals = [], interimChunks = [];
-      for (var i = 0; i < e.results.length; i++) {
+      for (var i = V.ignoreBefore; i < e.results.length; i++) {
         var res = e.results[i];
         if (res.isFinal) sessionFinals.push(bestAlternative(res));
         else if (res[0]) interimChunks.push(res[0].transcript);
@@ -305,7 +339,9 @@
 
       if (V.skipMode) {
         if (/\b(skip|next|continue|go|move on)\b/i.test(V.heard)) {
-          SK.voiceAbort();
+          V.skipMode = false;
+          V.ignoreBefore = e.results.length;
+          flushTranscript();
           SK.stopSpeech();
           if (SK.onVoiceCommand) SK.onVoiceCommand('next');
         }
@@ -313,7 +349,8 @@
       }
 
       var det = detectCommand(V.heard);
-      var letters = SK.normalizeSpelledLetters(det.clean), inp = $('#answer');
+      var parsed = parseSpelled(det.clean);
+      var letters = parsed.text, inp = $('#answer');
       if (inp && SK.P && SK.P.i === V.wordIndex && SK.P.stage === 'asking') {
         inp.value = letters;
         SK.P.voice = true;
@@ -323,50 +360,46 @@
       if (det.cmd) {
         if (det.cmd === 'done') {
           if (letters) {
-            SK.voiceStop();
+            V.ignoreBefore = e.results.length;
+            flushTranscript();
+            SK.submitAnswer();
           } else {
-            SK.voiceAbort();
-            if (inp) { inp.value = ''; SK.P.voice = false; }
-            SK.voiceStart(false);
+            V.ignoreBefore = e.results.length;
+            flushTranscript();
+            V.note = 'Say the letters first, then say "done".';
+            SK.renderVoice();
           }
           return;
         }
         if (det.cmd === 'clear') {
-          // Hard-restart the mic session so the browser flushes old e.results completely!
-          SK.voiceAbort();
+          V.ignoreBefore = e.results.length;
+          flushTranscript();
           if (inp) { inp.value = ''; SK.P.voice = false; }
-          V.heard = V.finals = V.interim = '';
-          V.savedChunks = [];
           V.note = 'Cleared. Start spelling again.';
-          SK.voiceStart(false);
+          SK.renderVoice();
           return;
         }
         if (det.cmd === 'skip') {
-          SK.voiceAbort();
+          V.ignoreBefore = e.results.length;
+          flushTranscript();
           if (SK.onVoiceCommand) SK.onVoiceCommand('skip');
           return;
         }
+        // Clue/repeat commands: keep existing letters, advance ignoreBefore past the command phrase!
+        V.ignoreBefore = e.results.length;
         V.savedChunks = det.clean ? [det.clean] : [];
         V.finals = det.clean;
         V.interim = '';
         V.heard = det.clean;
-        SK.voiceAbort();
         if (SK.onVoiceCommand) SK.onVoiceCommand(det.cmd);
         return;
       }
-
-      clearTimeout(V.silence);
-      V.silence = setTimeout(SK.voiceStop, letters ? PAUSE_AFTER_LETTERS_MS : PAUSE_BEFORE_START_MS);
     };
 
     r.onerror = function (e) {
       if (V.rec !== r || e.error === 'aborted' || e.error === 'no-speech') return;
-      if (V.skipMode) return;
       if (e.error === 'network') {
-        var det = detectCommand(V.heard);
-        var hasLetters = !!SK.normalizeSpelledLetters(det.clean);
-        if (V.userStopped || hasLetters) return;
-        if (V.netRetries < 1) {
+        if (V.netRetries < 2) {
           V.netRetries++;
           return;
         }
@@ -377,19 +410,10 @@
 
     r.onend = function () {
       if (V.rec !== r) return;
-      if (V.skipMode) {
-        if (V.on && SK.P && SK.view === 'practice' && SK.P.stage === 'checked') {
-          var nextSkip = new SR();
-          nextSkip.lang = 'en-US'; nextSkip.interimResults = true; nextSkip.continuous = true;
-          V.rec = nextSkip;
-          bindRecognitionEvents(nextSkip);
-          try { nextSkip.start(); return; } catch (err) {}
-        }
-        V.rec = null; V.on = false; V.skipMode = false;
-        return;
-      }
-      if (V.on && !V.userStopped && !V.err && SK.P && SK.view === 'practice' && SK.P.stage === 'asking' && SK.P.i === V.wordIndex) {
+      // Keep the microphone stream continuously alive across the entire practice session!
+      if (V.on && !V.userStopped && !V.err && SK.P && SK.view === 'practice') {
         if (V.heard) V.savedChunks = [V.heard];
+        V.ignoreBefore = 0;
         var nextRec = new SR();
         nextRec.lang = 'en-US';
         nextRec.interimResults = true;
@@ -406,22 +430,26 @@
     };
   }
 
-  SK.voiceStart = function (keepExisting) {
+  SK.voiceStart = function () {
     var P = SK.P;
     if (!SK.hasSR) { V.err = 'Spell Aloud is not available in this browser.'; SK.renderVoice(); return; }
-    if (!P || SK.view !== 'practice' || P.stage !== 'asking' || V.on) return;
-    SK.stopPronouncer();
+    if (!P || SK.view !== 'practice') return;
 
-    var prevSaved = keepExisting && V.wordIndex === P.i ? V.savedChunks.slice() : [];
-    var prevHeard = keepExisting && V.wordIndex === P.i ? V.heard : '';
-    var prevNote = keepExisting ? '' : V.note;
+    // If the always-on mic is already running, just unmute and sync to the current word!
+    if (V.on && V.rec) {
+      V.muted = false;
+      V.skipMode = false;
+      V.wordIndex = P.i;
+      SK.renderVoice();
+      return;
+    }
 
     var r = new SR();
     r.lang = 'en-US'; r.interimResults = true; r.maxAlternatives = 3; r.continuous = true;
     V = {
-      rec: r, on: true, skipMode: false, userStopped: false, netRetries: 0, savedChunks: prevSaved,
-      finals: prevHeard, interim: '', heard: prevHeard, note: prevNote, err: '',
-      wordIndex: P.i, silence: null, cap: null, settle: null
+      rec: r, on: true, muted: false, skipMode: false, userStopped: false, netRetries: 0, ignoreBefore: 0,
+      savedChunks: [], finals: '', interim: '', heard: '', note: '', err: '',
+      wordIndex: P.i, settle: null
     };
     SK.V = V;
     bindRecognitionEvents(r);
@@ -429,70 +457,42 @@
     try { r.start(); } catch (err) {
       V.on = false; V.rec = null; V.err = 'The microphone could not start. Try again.'; SK.renderVoice(); return;
     }
-    V.silence = setTimeout(SK.voiceStop, prevHeard ? PAUSE_AFTER_LETTERS_MS : PAUSE_BEFORE_START_MS);
-    V.cap = setTimeout(SK.voiceStop, 60000);
     SK.renderVoice();
-    voiceSay('Listening. Spell letter by letter, or say definition, origin, sentence, repeat, clear, or skip.');
+    voiceSay('Microphone is always on. Spell letter by letter, then say "done".');
   };
 
   SK.voiceListenForSkip = function () {
     var P = SK.P;
     if (!SK.hasSR || !P || SK.view !== 'practice' || P.stage !== 'checked') return;
-    SK.voiceAbort();
-    var r = new SR();
-    r.lang = 'en-US'; r.interimResults = true; r.continuous = true;
-    V = {
-      rec: r, on: true, skipMode: true, userStopped: false, netRetries: 0, savedChunks: [],
-      finals: '', interim: '', heard: '', note: '', err: '',
-      wordIndex: P.i, silence: null, cap: null, settle: null
-    };
-    SK.V = V;
-    bindRecognitionEvents(r);
-    try { r.start(); } catch (err) { V.on = false; V.rec = null; V.skipMode = false; }
+    flushTranscript();
+    V.skipMode = true;
+    V.muted = false;
+    if (!V.on || !V.rec) SK.voiceStart();
   };
 
   SK.voiceStop = function () {
     if (!V.on || !V.rec) return;
-    V.userStopped = true;
-    clearTimeout(V.silence);
-    try { V.rec.stop(); } catch (e) {}
-    var r = V.rec; clearTimeout(V.settle);
-    V.settle = setTimeout(function () { if (V.rec === r) finishVoice(); }, 1000);
+    // Submit whatever is in the box right now while keeping the mic open for the next word!
+    var det = detectCommand(V.heard);
+    var letters = parseSpelled(det.clean).text, inp = $('#answer');
+    if (letters && inp) { inp.value = letters; SK.P.voice = true; }
+    flushTranscript();
+    if (letters) SK.submitAnswer();
+    else SK.voiceAbort();
   };
 
   SK.voiceAbort = function () {
     if (!V.on) return;
     V.userStopped = true;
-    var r = V.rec; V.rec = null; V.on = false; V.skipMode = false; clearVoiceTimers();
+    var r = V.rec; V.rec = null; V.on = false; V.muted = false; V.skipMode = false; clearVoiceTimers();
     try { r.abort(); } catch (e) {}
     SK.renderVoice();
   };
 
   function finishVoice() {
     if (!V.rec) return;
-    V.rec = null; V.on = false; V.skipMode = false; clearVoiceTimers();
-    var P = SK.P;
-    var det = detectCommand(V.heard);
-    var letters = SK.normalizeSpelledLetters(det.clean), inp = $('#answer');
-    if (!P || SK.view !== 'practice' || P.stage !== 'asking' || P.i !== V.wordIndex || !inp) { SK.renderVoice(); return; }
-    if (letters) { inp.value = letters; P.voice = true; }
-    if (V.err && !letters) { SK.renderVoice(); voiceSay(V.err); return; }
-    V.err = '';
-    if (!letters) {
-      V.note = V.heard ? 'That did not sound like letters. Say one letter at a time.' : 'No letters were heard. Click Spell Aloud or press Space to try again.';
-      SK.renderVoice(); voiceSay(V.note);
-      var mb = $('#micBtn'); if (mb) mb.focus();
-      return;
-    }
-    if (SK.prefs.voiceAuto || P.voiceMode) {
-      SK.renderVoice();
-      SK.submitAnswer();
-      return;
-    }
-    V.note = 'Check the letters. Press Enter to check your spelling, or fix them by typing.';
+    V.rec = null; V.on = false; V.muted = false; V.skipMode = false; clearVoiceTimers();
     SK.renderVoice();
-    voiceSay('Heard ' + Array.from(letters).join(' ') + '. ' + V.note);
-    var g = $('#goBtn'); if (g) g.focus();
   }
 
   SK.renderVoice = function () {
@@ -503,13 +503,13 @@
       b.dataset.state = state;
       b.classList.toggle('on', activeAsking);
       b.setAttribute('aria-pressed', String(activeAsking));
-      b.innerHTML = activeAsking ? '<span class="dot" aria-hidden="true"></span>Listening…' : SK.MIC_SVG + 'Spell Aloud';
+      b.innerHTML = activeAsking ? '<span class="dot" aria-hidden="true"></span>Mic Always On' : SK.MIC_SVG + 'Spell Aloud';
     }
     b.disabled = !activeAsking && !(SK.P && SK.P.stage === 'asking');
     var html = '';
     if (activeAsking) {
       html += '<div class="vstate"><span class="dot" aria-hidden="true"></span>' +
-        (V.heard ? 'Listening… pause 4.5s or say "done" when finished' : 'Listening… say letters, or "definition", "origin", "sentence", "repeat", "clear", "skip"') +
+        (V.muted ? 'Pronouncing… mic stays open (start spelling right after)' : 'Mic always on — spell letters (or "B as in boy"), then say "done"') +
         '</div>';
     }
     if (!V.skipMode && V.heard) html += '<div class="heard"><span class="splabel">Heard</span> ' + esc(V.finals) + (V.interim ? ' <i>' + esc(V.interim) + '</i>' : '') + '</div>';
@@ -518,9 +518,12 @@
   };
 
   SK.voiceResetForWord = function () {
-    SK.voiceAbort();
-    V.heard = V.finals = V.interim = V.note = V.err = '';
-    V.savedChunks = [];
+    // Keep the mic open if already running! Just clear the previous word's transcript buffer.
+    flushTranscript();
+    V.note = '';
+    V.err = '';
+    V.skipMode = false;
+    if (SK.P) V.wordIndex = SK.P.i;
     SK.renderVoice();
     voiceSay('');
   };
