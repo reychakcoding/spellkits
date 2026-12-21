@@ -815,7 +815,7 @@
     }
   });
 
-    /* ---------- Popular Kits Library (2027 WOTC + Built-In 2004 CWL) ---------- */
+     /* ---------- Popular Kits Library (2027 WOTC + Auto-Split A–Z 2004 CWL) ---------- */
   var libTab = 'One Bee';
   var cwlLetter = 'A';
   var newKitForm = $('#newKit');
@@ -823,8 +823,57 @@
     newKitForm.insertAdjacentHTML('afterend', '<button type="button" class="btn lib-btn" id="openLibBtn">Browse Popular Kits</button>');
   }
 
+  // Automatically group every word in window.SK_CWL by its real first letter (A–Z) into ~250-word parts
+  var normalizedCWL = (function () {
+    var raw = window.SK_CWL || [];
+    if (!raw.length) return [];
+    var byLetter = {};
+    var seen = new Set();
+    'ABCDEFGHIJKLMNOPQRSTUVWXYZ'.split('').forEach(function (L) { byLetter[L] = []; });
+
+    raw.forEach(function (pack) {
+      (pack.words || []).forEach(function (item) {
+        var wordStr = typeof item === 'string' ? item : (item && item.word);
+        if (!wordStr) return;
+        var clean = wordStr.trim();
+        var key = clean.toLowerCase();
+        if (seen.has(key)) return;
+        seen.add(key);
+        var first = clean.charAt(0).toUpperCase();
+        if (byLetter[first]) byLetter[first].push(item);
+      });
+    });
+
+    var out = [];
+    var BATCH = 250;
+    'ABCDEFGHIJKLMNOPQRSTUVWXYZ'.split('').forEach(function (L) {
+      var list = byLetter[L];
+      if (!list.length) return;
+      list.sort(function (a, b) {
+        var wa = typeof a === 'string' ? a : a.word;
+        var wb = typeof b === 'string' ? b : b.word;
+        return wa.localeCompare(wb);
+      });
+      for (var i = 0; i < list.length; i += BATCH) {
+        var part = Math.floor(i / BATCH) + 1;
+        var slice = list.slice(i, i + BATCH);
+        var firstW = typeof slice[0] === 'string' ? slice[0] : slice[0].word;
+        var lastW = typeof slice[slice.length - 1] === 'string' ? slice[slice.length - 1] : slice[slice.length - 1].word;
+        out.push({
+          id: 'cwl-' + L.toLowerCase() + '-' + part,
+          tier: '2004 CWL',
+          letter: L,
+          name: '2004 CWL: Letter ' + L + ' (Part ' + part + ')',
+          range: firstW + ' – ' + lastW,
+          words: slice
+        });
+      }
+    });
+    return out;
+  })();
+
   function allLibraryPacks() {
-    return (window.SK_LIBRARY || []).concat(window.SK_CWL || []);
+    return (window.SK_LIBRARY || []).concat(normalizedCWL);
   }
 
   function openLibrary() {
@@ -864,7 +913,7 @@
           var already = installedNames.has(nz(p.name));
           return '<div class="lib-card"><div><strong>' + esc(p.name) + '</strong><span>' + p.words.length + ' words · ' + esc(p.range) + '</span></div>' +
             '<button type="button" class="btn' + (already ? '' : ' primary') + '" data-lib-add="' + esc(p.id) + '">' + (already ? 'Added (Add copy)' : 'Download to Kits') + '</button></div>';
-        }).join('') : '<p class="hint">No parts found for Letter ' + esc(cwlLetter) + '.</p>') + '</div>' +
+        }).join('') : '<p class="hint">No parts loaded yet for Letter ' + esc(cwlLetter) + '.</p>') + '</div>' +
       '</div></div>';
     document.body.insertAdjacentHTML('beforeend', html);
   }
