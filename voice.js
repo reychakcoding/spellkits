@@ -203,7 +203,8 @@
       if (t in SPOKEN_SYMBOL) { out += SPOKEN_SYMBOL[t]; kept++; times = 1; continue; }
       if (SPOKEN_FILLER.has(t)) continue;
 
-      if (raw.length > 1 && /^\p{L}+$/u.test(raw) && raw === raw.toUpperCase() && raw !== raw.toLowerCase()) {
+      // Only allow short 2-3 letter ALL-CAPS clusters (like "CA" or "BBC"), never 4+ letter words
+      if (raw.length >= 2 && raw.length <= 3 && /^\p{L}+$/u.test(raw) && raw === raw.toUpperCase() && raw !== raw.toLowerCase()) {
         out += raw.toLowerCase(); kept += raw.length; times = 1; continue;
       }
 
@@ -302,7 +303,6 @@
       V.interim = mergeChunks(interimChunks);
       V.heard = mergeChunks([V.finals, V.interim]);
 
-      // In skip-feedback mode (while wrong answer is being spelled out), listen for "skip" / "next"
       if (V.skipMode) {
         if (/\b(skip|next|continue|go|move on)\b/i.test(V.heard)) {
           SK.voiceAbort();
@@ -325,20 +325,20 @@
           if (letters) {
             SK.voiceStop();
           } else {
-            // User said "done" before any letters—clear command and keep listening
-            V.savedChunks = []; V.finals = ''; V.interim = ''; V.heard = '';
-            V.note = 'Say the letters first, then say "done".';
-            SK.renderVoice();
+            SK.voiceAbort();
+            if (inp) { inp.value = ''; SK.P.voice = false; }
+            SK.voiceStart(false);
           }
           return;
         }
         if (det.cmd === 'clear') {
-          V.savedChunks = []; V.finals = ''; V.interim = ''; V.heard = '';
-          V.note = 'Cleared. Start spelling again.';
+          // Hard-restart the mic session so the browser flushes old e.results completely!
+          SK.voiceAbort();
           if (inp) { inp.value = ''; SK.P.voice = false; }
-          SK.renderVoice();
-          clearTimeout(V.silence);
-          V.silence = setTimeout(SK.voiceStop, PAUSE_BEFORE_START_MS);
+          V.heard = V.finals = V.interim = '';
+          V.savedChunks = [];
+          V.note = 'Cleared. Start spelling again.';
+          SK.voiceStart(false);
           return;
         }
         if (det.cmd === 'skip') {
@@ -346,8 +346,6 @@
           if (SK.onVoiceCommand) SK.onVoiceCommand('skip');
           return;
         }
-        // Clue/repeat commands ('repeat', 'definition', 'origin', 'sentence', 'pos'):
-        // Strip the command phrase from saved transcript so existing letters stay intact!
         V.savedChunks = det.clean ? [det.clean] : [];
         V.finals = det.clean;
         V.interim = '';
@@ -416,12 +414,13 @@
 
     var prevSaved = keepExisting && V.wordIndex === P.i ? V.savedChunks.slice() : [];
     var prevHeard = keepExisting && V.wordIndex === P.i ? V.heard : '';
+    var prevNote = keepExisting ? '' : V.note;
 
     var r = new SR();
     r.lang = 'en-US'; r.interimResults = true; r.maxAlternatives = 3; r.continuous = true;
     V = {
       rec: r, on: true, skipMode: false, userStopped: false, netRetries: 0, savedChunks: prevSaved,
-      finals: prevHeard, interim: '', heard: prevHeard, note: '', err: '',
+      finals: prevHeard, interim: '', heard: prevHeard, note: prevNote, err: '',
       wordIndex: P.i, silence: null, cap: null, settle: null
     };
     SK.V = V;
@@ -436,7 +435,6 @@
     voiceSay('Listening. Spell letter by letter, or say definition, origin, sentence, repeat, clear, or skip.');
   };
 
-  /* Listen briefly during wrong-answer readout so user can say "skip" to jump straight to next word */
   SK.voiceListenForSkip = function () {
     var P = SK.P;
     if (!SK.hasSR || !P || SK.view !== 'practice' || P.stage !== 'checked') return;
@@ -515,7 +513,7 @@
         '</div>';
     }
     if (!V.skipMode && V.heard) html += '<div class="heard"><span class="splabel">Heard</span> ' + esc(V.finals) + (V.interim ? ' <i>' + esc(V.interim) + '</i>' : '') + '</div>';
-    if (!activeAsking && (V.err || V.note)) html += '<div class="vnote' + (V.err ? ' err' : '') + '">' + esc(V.err || V.note) + '</div>';
+    if (V.err || V.note) html += '<div class="vnote' + (V.err ? ' err' : '') + '">' + esc(V.err || V.note) + '</div>';
     live.innerHTML = html;
   };
 
