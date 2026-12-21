@@ -240,6 +240,7 @@
 
   var PAUSE_AFTER_LETTERS_MS = 4500;
   var PAUSE_BEFORE_START_MS = 9000;
+  var DONE_RE = /[\s.,!?;:]*\b(done|submit|finished)[\s.,!?;:]*$/i;
 
   var VOICE_ERRORS = {
     'not-allowed': 'Microphone access is blocked. Allow the microphone for this site in your browser settings.',
@@ -267,8 +268,8 @@
       V.interim = mergeChunks(interimChunks);
       V.heard = mergeChunks([V.finals, V.interim]);
 
-      var doneEarly = /\b(done|submit|finished)\s*$/i.test(V.heard);
-      var cleanHeard = V.heard.replace(/\b(done|submit|finished)\s*$/i, '').trim();
+      var doneEarly = DONE_RE.test(V.heard);
+      var cleanHeard = V.heard.replace(DONE_RE, '').trim();
 
       var letters = SK.normalizeSpelledLetters(cleanHeard), inp = $('#answer');
       if (inp && SK.P && SK.P.i === V.wordIndex && SK.P.stage === 'asking') {
@@ -343,7 +344,7 @@
     clearTimeout(V.silence);
     try { V.rec.stop(); } catch (e) {}
     var r = V.rec; clearTimeout(V.settle);
-    V.settle = setTimeout(function () { if (V.rec === r) finishVoice(); }, 1500);
+    V.settle = setTimeout(function () { if (V.rec === r) finishVoice(); }, 1200);
   };
 
   SK.voiceAbort = function () {
@@ -358,7 +359,7 @@
     if (!V.rec) return;
     V.rec = null; V.on = false; clearVoiceTimers();
     var P = SK.P;
-    var cleanHeard = V.heard.replace(/\b(done|submit|finished)\s*$/i, '').trim();
+    var cleanHeard = V.heard.replace(DONE_RE, '').trim();
     var letters = SK.normalizeSpelledLetters(cleanHeard), inp = $('#answer');
     if (!P || SK.view !== 'practice' || P.stage !== 'asking' || P.i !== V.wordIndex || !inp) { SK.renderVoice(); return; }
     if (letters) { inp.value = letters; P.voice = true; }
