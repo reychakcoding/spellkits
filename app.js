@@ -23,9 +23,25 @@
     applyTheme(t);
   });
 
-  /* ---------- State ---------- */
+  /* ---------- State & Persistent Missed Words Kit ---------- */
+  var MISSED_ID = 'missed-words';
   var kits = SK.loadKits();
-  var kitId = kits.length ? kits[0].id : null;
+
+  function ensureMissedKit() {
+    var mk = kits.find(function (k) { return k.id === MISSED_ID; });
+    if (!mk) {
+      mk = { id: MISSED_ID, name: 'Missed Words', created: 0, updated: Date.now(), words: [] };
+      kits.unshift(mk);
+      SK.saveKits(kits);
+    } else {
+      // Keep Missed Words pinned at the top of the sidebar
+      kits = [mk].concat(kits.filter(function (k) { return k.id !== MISSED_ID; }));
+    }
+    return mk;
+  }
+  ensureMissedKit();
+
+  var kitId = kits.length > 1 ? kits[1].id : MISSED_ID;
   SK.view = 'kit';
   SK.P = null;
 
@@ -37,6 +53,36 @@
   function curKit() { return kits.find(function (k) { return k.id === kitId; }) || null; }
   function needs(w) { return !(w.pos && w.origin && w.definition && w.sentence); }
   function touch(kit) { kit.updated = Date.now(); kit._virtual = false; SK.saveKits(kits); }
+
+  function recordMissedWord(w) {
+    var mk = ensureMissedKit();
+    var key = nz(w.word);
+    if (!key) return;
+    var existing = mk.words.find(function (x) { return nz(x.word) === key; });
+    if (!existing) {
+      mk.words.push({
+        id: uid(),
+        word: w.word,
+        pos: w.pos || '',
+        origin: w.origin || '',
+        definition: w.definition || '',
+        sentence: w.sentence || ''
+      });
+      touch(mk);
+      renderKits();
+    }
+  }
+
+  function graduateMissedWord(w) {
+    var mk = ensureMissedKit();
+    var key = nz(w.word);
+    var before = mk.words.length;
+    mk.words = mk.words.filter(function (x) { return nz(x.word) !== key; });
+    if (mk.words.length !== before) {
+      touch(mk);
+      renderKits();
+    }
+  }
 
   /* ---------- Status Bar ---------- */
   var stTimer;
@@ -133,7 +179,7 @@
     else setStatus(msg);
   }
 
-  /* ---------- Diff & Pattern Spotting ---------- */
+  /* ---------- Diff & Links ---------- */
   function diffMarks(a, b) {
     var x = Array.from(a.toLowerCase()), y = Array.from(b.toLowerCase()), n = x.length, m = y.length, i, j;
     var dp = []; for (i = 0; i <= n; i++) dp.push(new Array(m + 1).fill(0));
@@ -157,15 +203,17 @@
 
   /* ---------- Kit Rendering ---------- */
   function renderKits() {
+    ensureMissedKit();
     $('#kitList').innerHTML = kits.map(function (k) {
       return '<li><button type="button" class="kitbtn' + (k.id === kitId ? ' on' : '') + '" data-act="pickKit" data-kit="' + esc(k.id) + '"' + (k.id === kitId ? ' aria-current="true"' : '') + '><span class="kn">' + esc(k.name) + '</span><span class="kc">' + k.words.length + '</span></button></li>';
     }).join('') || '<li class="dim">No kits yet</li>';
   }
 
   function kitShell(kit) {
+    var isMissed = kit.id === MISSED_ID;
     return '<section class="kitpane">' +
       '<label class="sr" for="kitName">Kit name</label>' +
-      '<input id="kitName" class="kitname" type="text" value="' + esc(kit.name) + '" maxlength="60" autocomplete="off">' +
+      '<input id="kitName" class="kitname" type="text" value="' + esc(kit.name) + '" maxlength="60" autocomplete="off"' + (isMissed ? ' readonly' : '') + '>' +
       '<p id="kitMeta" class="kitmeta"></p>' +
       '<div class="startbar">' +
         '<button type="button" class="btn primary" id="startBtn" data-act="start">Start practice</button>' +
@@ -173,32 +221,42 @@
         '<label class="chk"><input type="checkbox" id="optShuffle"> Shuffle</label>' +
         '<label class="selbox">Words per round <select id="optCount"><option value="all">All</option><option value="10">10</option><option value="20">20</option><option value="50">50</option></select></label>' +
       '</div>' +
-      '<form id="addForm" class="addform" autocomplete="off">' +
-        '<label class="lbl" for="newWord">Add a word</label>' +
-        '<div class="addrow"><input id="newWord" type="text" placeholder="Type a word and press Enter. Details fill in automatically." maxlength="60" spellcheck="false" autocapitalize="none"><button class="btn" type="submit">Add</button></div>' +
-      '</form>' +
-      '<details class="imp" id="imp"><summary>Import a list, paste words, or export</summary><div class="impbody">' +
-        '<p class="hint">Upload a CSV or PDF. Columns: <code>word,part_of_speech,language_of_origin,definition,sentence</code></p>' +
-        '<div class="improw">' +
-          '<label class="btn" for="fileIn">Choose CSV or PDF</label><input class="sr" id="fileIn" type="file" accept=".csv,.tsv,.txt,.pdf,text/csv,application/pdf">' +
-          '<button type="button" class="btn quiet" data-act="template">Download CSV template</button>' +
-          '<button type="button" class="btn quiet" data-act="export">Export this kit as CSV</button>' +
-        '</div>' +
-        '<div><label class="lbl" for="bulk">Or paste words, one per line</label><textarea id="bulk" rows="4" spellcheck="false" placeholder="chrysanthemum&#10;sphygmomanometer&#10;vichyssoise"></textarea></div>' +
-        '<div><button type="button" class="btn" data-act="bulkAdd">Add pasted words</button></div>' +
-      '</div></details>' +
+      (isMissed ? '' :
+        '<form id="addForm" class="addform" autocomplete="off">' +
+          '<label class="lbl" for="newWord">Add a word</label>' +
+          '<div class="addrow"><input id="newWord" type="text" placeholder="Type a word and press Enter. Details fill in automatically." maxlength="60" spellcheck="false" autocapitalize="none"><button class="btn" type="submit">Add</button></div>' +
+        '</form>' +
+        '<details class="imp" id="imp"><summary>Import a list, paste words, or export</summary><div class="impbody">' +
+          '<p class="hint">Upload a CSV or PDF. Columns: <code>word,part_of_speech,language_of_origin,definition,sentence</code></p>' +
+          '<div class="improw">' +
+            '<label class="btn" for="fileIn">Choose CSV or PDF</label><input class="sr" id="fileIn" type="file" accept=".csv,.tsv,.txt,.pdf,text/csv,application/pdf">' +
+            '<button type="button" class="btn quiet" data-act="template">Download CSV template</button>' +
+            '<button type="button" class="btn quiet" data-act="export">Export this kit as CSV</button>' +
+          '</div>' +
+          '<div><label class="lbl" for="bulk">Or paste words, one per line</label><textarea id="bulk" rows="4" spellcheck="false" placeholder="chrysanthemum&#10;sphygmomanometer&#10;vichyssoise"></textarea></div>' +
+          '<div><button type="button" class="btn" data-act="bulkAdd">Add pasted words</button></div>' +
+        '</div></details>'
+      ) +
       '<ul id="rows" class="rows"></ul>' +
     '</section>';
   }
 
   function renderMeta() {
     var kit = curKit(), el = $('#kitMeta'); if (!kit || !el) return;
+    var isMissed = kit.id === MISSED_ID;
     var n = kit.words.length, miss = kit.words.filter(function (w) { return needs(w) && !pending.has(w.id); }).length;
     var html = '<span>' + n + (n === 1 ? ' word' : ' words') + '</span>';
+    if (isMissed) html += '<span>Automatically collects missed words from every round. Spell a word right here to clear it.</span>';
     if (pending.size && kit.words.some(function (w) { return pending.has(w.id); })) html += '<span class="pulse">Filling in details…</span>';
     else if (miss) html += '<span>' + miss + ' missing details</span><button type="button" class="btn quiet" data-act="fillAll">Fill in missing details</button>';
     if (kit._virtual) html += '<span>Example kit</span>';
-    el.innerHTML = html + '<button type="button" class="btn quiet danger" data-act="delKit">' + (confirmDel ? 'Click again to delete this kit' : 'Delete kit') + '</button>';
+    if (isMissed && n) {
+      html += '<button type="button" class="btn quiet" data-act="export">Export CSV</button>';
+      html += '<button type="button" class="btn quiet danger" data-act="clearMissed">' + (confirmDel ? 'Click again to clear all' : 'Clear list') + '</button>';
+    } else if (!isMissed) {
+      html += '<button type="button" class="btn quiet danger" data-act="delKit">' + (confirmDel ? 'Click again to delete this kit' : 'Delete kit') + '</button>';
+    }
+    el.innerHTML = html;
     var sb = $('#startBtn'); if (sb) sb.disabled = !n;
   }
 
@@ -254,8 +312,10 @@
 
   function renderRows() {
     var kit = curKit(), el = $('#rows'); if (!kit || !el) return;
-    el.innerHTML = kit.words.length ? kit.words.map(rowHtml).join('') :
-      '<li class="empty">No words in this kit yet. Type a word above or import a list.</li>';
+    var emptyMsg = kit.id === MISSED_ID
+      ? 'No missed words right now! Any word you miss or skip in a practice round will show up here automatically.'
+      : 'No words in this kit yet. Type a word above or import a list.';
+    el.innerHTML = kit.words.length ? kit.words.map(rowHtml).join('') : '<li class="empty">' + emptyMsg + '</li>';
   }
 
   /* ---------- Practice Rendering & Hands-Free Loop ---------- */
@@ -322,7 +382,6 @@
     if (P.voiceMode && SK.hasSR) $('#micBtn').focus(); else inp.focus();
 
     if (P.voiceMode && SK.hasSR) {
-      // In Voice Mode: speak the word first, then automatically start listening when finished
       SK.speak([w.word], function () {
         if (SK.P === P && P.stage === 'asking') SK.voiceStart();
       });
@@ -347,6 +406,13 @@
 
     SK.playSound(ok ? 'correct' : 'wrong');
 
+    // Sync with persistent Missed Words kit
+    if (!ok) {
+      recordMissedWord(w);
+    } else if (P.kitId === MISSED_ID) {
+      graduateMissedWord(w);
+    }
+
     P.stage = 'checked';
     P.results.push({ w: w, attempt: attempt, ok: ok, skipped: !!skipped, spoken: !!spoken });
     SK.V.note = ''; SK.V.err = ''; SK.renderVoice();
@@ -355,12 +421,14 @@
     var html;
     if (ok) {
       html = '<div class="fbbox ok"><h3>Correct</h3><div class="spell">' + esc(w.word) + '</div>' +
+        (P.kitId === MISSED_ID ? '<p class="hint">Graduated from Missed Words!</p>' : '') +
         '<div>' + mwLink(w.word) + '</div></div>';
     } else {
       var d = diffMarks(attempt, w.word);
       html = '<div class="fbbox no"><h3>' + (skipped ? 'Skipped' : 'Not quite') + '</h3>' +
         (skipped ? '' : '<div><div class="splabel">' + (spoken ? 'You spelled aloud' : 'You wrote') + '</div><div class="spell">' + spellHtml(d.xa, d.am, 'x') + '</div></div>') +
         '<div><div class="splabel">Correct spelling</div><div class="spell">' + spellHtml(d.yb, d.bm, 'm') + '</div></div>' +
+        '<p class="hint">Saved to your Missed Words kit.</p>' +
         '<div class="improw">' + (SK.hasTTS ? '<button type="button" class="btn" data-act="hearSpelling">Hear it spelled out</button>' : '') + mwLink(w.word) + '</div></div>';
     }
 
@@ -372,7 +440,6 @@
     $('#goBtn').focus();
     $('#pbar').style.width = ((P.i + 1) / P.queue.length * 100) + '%';
 
-    // In hands-free Voice Mode, announce result and automatically advance to the next word
     if (P.voiceMode) {
       if (ok) {
         SK.speak(['Correct.'], function () {
@@ -398,7 +465,7 @@
     var missed = P.results.filter(function (r) { return !r.ok; });
     return '<section class="results"><div class="card">' +
       '<div><div class="splabel">Round finished</div><div class="score">' + right + ' of ' + total + ' correct</div></div>' +
-      (missed.length ? '<div><div class="splabel" style="margin-bottom:6px">Missed words</div><ul class="misslist">' + missed.map(function (r) {
+      (missed.length ? '<div><div class="splabel" style="margin-bottom:6px">Missed words (added to Missed Words kit)</div><ul class="misslist">' + missed.map(function (r) {
         return '<li><span class="w">' + esc(r.w.word) + '</span>' + (r.skipped ? '<span class="meta">skipped</span>' : '<span class="meta">you wrote ' + esc(r.attempt || '(blank)') + '</span>') + mwLink(r.w.word) + '</li>';
       }).join('') + '</ul></div>' : '<p>No missed words.</p>') +
       '<div class="improw">' +
@@ -536,11 +603,16 @@
     },
     template: function () { saveFile('spelling-kit-template.csv', SK.toCSV([{ word: 'bouillabaisse', pos: 'noun', origin: 'French', definition: 'a fish stew', sentence: 'We ordered bouillabaisse.' }])); },
     export: function () { var kit = curKit(); if (kit) saveFile((kit.name.replace(/[^\w\- ]+/g, '').trim() || 'kit') + '.csv', SK.toCSV(kit.words)); },
+    clearMissed: function () {
+      var mk = ensureMissedKit();
+      if (!confirmDel) { confirmDel = true; renderMeta(); setTimeout(function () { if (confirmDel) { confirmDel = false; if (SK.view === 'kit') renderMeta(); } }, 4000); return; }
+      confirmDel = false; mk.words = []; touch(mk); renderKits(); renderMeta(); renderRows(); setStatus('Cleared Missed Words.');
+    },
     delKit: function () {
-      var kit = curKit(); if (!kit) return;
+      var kit = curKit(); if (!kit || kit.id === MISSED_ID) return;
       if (!confirmDel) { confirmDel = true; renderMeta(); setTimeout(function () { if (confirmDel) { confirmDel = false; if (SK.view === 'kit') renderMeta(); } }, 4000); return; }
       confirmDel = false; kits = kits.filter(function (k) { return k.id !== kit.id; }); SK.saveKits(kits);
-      kitId = kits.length ? kits[0].id : null; renderKits(); renderMain(); setStatus('Deleted ' + kit.name + '.');
+      kitId = kits.length > 1 ? kits[1].id : MISSED_ID; renderKits(); renderMain(); setStatus('Deleted ' + kit.name + '.');
     },
     speakFull: function () { if (SK.P) SK.speak(SK.fullParts(SK.P.queue[SK.P.i])); },
     speakWord: function () { if (SK.P) SK.speak([SK.P.queue[SK.P.i].word]); },
@@ -567,7 +639,7 @@
     var t = e.target;
     if (t.dataset && t.dataset.draft && draft) draft[t.dataset.draft] = t.value;
     else if (t.id === 'ownDef' && defFix) defFix.own = t.value;
-    else if (t.id === 'kitName') { var k = curKit(); if (k) { k.name = t.value.trim() || 'Untitled kit'; touch(k); renderKits(); } }
+    else if (t.id === 'kitName') { var k = curKit(); if (k && k.id !== MISSED_ID) { k.name = t.value.trim() || 'Untitled kit'; touch(k); renderKits(); } }
     else if (t.id === 'rate') { SK.prefs.rate = +t.value; SK.savePrefs(); }
     else if (t.id === 'answer' && SK.P) { SK.P.voice = false; if (SK.V.on) { SK.voiceAbort(); SK.V.note = 'Stopped listening because you typed.'; SK.renderVoice(); } }
   });
@@ -634,11 +706,7 @@
     }
   });
 
-  /* ---------- Boot ---------- */
-  renderKits();
-  renderMain();
-  SK.fillVoiceSelect();
-    /* ---------- Popular Kits Library ---------- */
+  /* ---------- Popular Kits Library ---------- */
   var libTab = 'One Bee';
   var newKitForm = $('#newKit');
   if (newKitForm && window.SK_LIBRARY) {
@@ -696,4 +764,8 @@
     }
   });
 
+  /* ---------- Boot ---------- */
+  renderKits();
+  renderMain();
+  SK.fillVoiceSelect();
 })();
