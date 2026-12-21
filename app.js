@@ -815,59 +815,72 @@
     }
   });
 
-     /* ---------- Popular Kits Library (2027 WOTC + Auto-Split A–Z 2004 CWL) ---------- */
+      /* ---------- Popular Kits Library (2027 WOTC + Frequency-Labeled A–Z 2004 CWL) ---------- */
   var libTab = 'One Bee';
+  var cwlFreq = 'Frequently';
   var cwlLetter = 'A';
   var newKitForm = $('#newKit');
   if (newKitForm && (window.SK_LIBRARY || window.SK_CWL)) {
     newKitForm.insertAdjacentHTML('afterend', '<button type="button" class="btn lib-btn" id="openLibBtn">Browse Popular Kits</button>');
   }
 
-  // Automatically group every word in window.SK_CWL by its real first letter (A–Z) into ~250-word parts
+  // Group window.SK_CWL words by Frequency Tier + First Letter (A–Z) into ~250-word parts
   var normalizedCWL = (function () {
     var raw = window.SK_CWL || [];
     if (!raw.length) return [];
-    var byLetter = {};
+    var freqs = ['Frequently', 'Moderately', 'Infrequently'];
+    var buckets = {};
     var seen = new Set();
-    'ABCDEFGHIJKLMNOPQRSTUVWXYZ'.split('').forEach(function (L) { byLetter[L] = []; });
+
+    freqs.forEach(function (f) {
+      buckets[f] = {};
+      'ABCDEFGHIJKLMNOPQRSTUVWXYZ'.split('').forEach(function (L) { buckets[f][L] = []; });
+    });
 
     raw.forEach(function (pack) {
+      var packFreq = pack.freq || 'Frequently';
+      if (!buckets[packFreq]) packFreq = 'Frequently';
       (pack.words || []).forEach(function (item) {
         var wordStr = typeof item === 'string' ? item : (item && item.word);
         if (!wordStr) return;
         var clean = wordStr.trim();
-        var key = clean.toLowerCase();
+        var itemFreq = (typeof item === 'object' && item.freq) ? item.freq : packFreq;
+        if (!buckets[itemFreq]) itemFreq = 'Frequently';
+        var key = itemFreq + ':' + clean.toLowerCase();
         if (seen.has(key)) return;
         seen.add(key);
         var first = clean.charAt(0).toUpperCase();
-        if (byLetter[first]) byLetter[first].push(item);
+        if (buckets[itemFreq][first]) buckets[itemFreq][first].push(item);
       });
     });
 
     var out = [];
     var BATCH = 250;
-    'ABCDEFGHIJKLMNOPQRSTUVWXYZ'.split('').forEach(function (L) {
-      var list = byLetter[L];
-      if (!list.length) return;
-      list.sort(function (a, b) {
-        var wa = typeof a === 'string' ? a : a.word;
-        var wb = typeof b === 'string' ? b : b.word;
-        return wa.localeCompare(wb);
-      });
-      for (var i = 0; i < list.length; i += BATCH) {
-        var part = Math.floor(i / BATCH) + 1;
-        var slice = list.slice(i, i + BATCH);
-        var firstW = typeof slice[0] === 'string' ? slice[0] : slice[0].word;
-        var lastW = typeof slice[slice.length - 1] === 'string' ? slice[slice.length - 1] : slice[slice.length - 1].word;
-        out.push({
-          id: 'cwl-' + L.toLowerCase() + '-' + part,
-          tier: '2004 CWL',
-          letter: L,
-          name: '2004 CWL: Letter ' + L + ' (Part ' + part + ')',
-          range: firstW + ' – ' + lastW,
-          words: slice
+    freqs.forEach(function (f) {
+      'ABCDEFGHIJKLMNOPQRSTUVWXYZ'.split('').forEach(function (L) {
+        var list = buckets[f][L];
+        if (!list.length) return;
+        list.sort(function (a, b) {
+          var wa = typeof a === 'string' ? a : a.word;
+          var wb = typeof b === 'string' ? b : b.word;
+          return wa.localeCompare(wb);
         });
-      }
+        for (var i = 0; i < list.length; i += BATCH) {
+          var part = Math.floor(i / BATCH) + 1;
+          var slice = list.slice(i, i + BATCH);
+          var firstW = typeof slice[0] === 'string' ? slice[0] : slice[0].word;
+          var lastW = typeof slice[slice.length - 1] === 'string' ? slice[slice.length - 1] : slice[slice.length - 1].word;
+          out.push({
+            id: 'cwl-' + f.toLowerCase() + '-' + L.toLowerCase() + '-' + part,
+            tier: '2004 CWL',
+            freq: f,
+            letter: L,
+            name: '2004 CWL (' + f + '): Letter ' + L + ' (Part ' + part + ')',
+            range: firstW + ' – ' + lastW,
+            words: slice
+          });
+        }
+      });
     });
     return out;
   })();
@@ -883,22 +896,37 @@
     var allPacks = allLibraryPacks();
     var packs = allPacks.filter(function (p) {
       if (p.tier !== libTab) return false;
-      if (libTab === '2004 CWL') return p.letter === cwlLetter;
+      if (libTab === '2004 CWL') {
+        var freqMatch = cwlFreq === 'All' || p.freq === cwlFreq;
+        return freqMatch && p.letter === cwlLetter;
+      }
       return true;
     });
     var installedNames = new Set(kits.map(function (k) { return nz(k.name); }));
 
+    var freqOpts = [
+      { val: 'Frequently', label: 'Frequently Appearing' },
+      { val: 'Moderately', label: 'Moderately Appearing' },
+      { val: 'Infrequently', label: 'Infrequently Appearing' },
+      { val: 'All', label: 'All Frequencies' }
+    ];
     var letters = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ'.split('');
     var letterBar = libTab === '2004 CWL'
       ? '<div class="cwl-filter">' +
           '<div class="cwl-filter-left">' +
+            '<label class="lbl-inline" for="cwlFreqSel">Frequency:</label>' +
+            '<select id="cwlFreqSel">' + freqOpts.map(function (fo) {
+              return '<option value="' + fo.val + '"' + (fo.val === cwlFreq ? ' selected' : '') + '>' + fo.label + '</option>';
+            }).join('') + '</select>' +
             '<label class="lbl-inline" for="cwlLetterSel">Letter:</label>' +
             '<select id="cwlLetterSel">' + letters.map(function (L) {
-              var count = allPacks.filter(function (p) { return p.tier === '2004 CWL' && p.letter === L; }).length;
+              var count = allPacks.filter(function (p) {
+                return p.tier === '2004 CWL' && (cwlFreq === 'All' || p.freq === cwlFreq) && p.letter === L;
+              }).length;
               return '<option value="' + L + '"' + (L === cwlLetter ? ' selected' : '') + '>Letter ' + L + ' (' + count + (count === 1 ? ' part' : ' parts') + ')</option>';
             }).join('') + '</select>' +
           '</div>' +
-          '<span class="hint">~250 words per part · Click "Fill in missing details" after downloading</span>' +
+          '<span class="hint">~250 words per part</span>' +
         '</div>'
       : '';
 
@@ -911,15 +939,19 @@
         letterBar +
         '<div class="modal-body">' + (packs.length ? packs.map(function (p) {
           var already = installedNames.has(nz(p.name));
-          return '<div class="lib-card"><div><strong>' + esc(p.name) + '</strong><span>' + p.words.length + ' words · ' + esc(p.range) + '</span></div>' +
+          var freqBadge = p.freq ? p.freq + ' Appearing · ' : '';
+          return '<div class="lib-card"><div><strong>' + esc(p.name) + '</strong><span>' + freqBadge + p.words.length + ' words · ' + esc(p.range) + '</span></div>' +
             '<button type="button" class="btn' + (already ? '' : ' primary') + '" data-lib-add="' + esc(p.id) + '">' + (already ? 'Added (Add copy)' : 'Download to Kits') + '</button></div>';
-        }).join('') : '<p class="hint">No parts loaded yet for Letter ' + esc(cwlLetter) + '.</p>') + '</div>' +
+        }).join('') : '<p class="hint">No ' + esc(cwlFreq.toLowerCase()) + ' appearing words loaded yet for Letter ' + esc(cwlLetter) + '.</p>') + '</div>' +
       '</div></div>';
     document.body.insertAdjacentHTML('beforeend', html);
   }
 
   document.addEventListener('change', function (e) {
-    if (e.target.id === 'cwlLetterSel') {
+    if (e.target.id === 'cwlFreqSel') {
+      cwlFreq = e.target.value;
+      openLibrary();
+    } else if (e.target.id === 'cwlLetterSel') {
       cwlLetter = e.target.value;
       openLibrary();
     }
