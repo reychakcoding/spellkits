@@ -33,7 +33,7 @@
   SK.savePrefs = function () { SK.writeJSON(PREF_KEY, SK.prefs); };
   if (!SK.prefs.voiceUS) { SK.prefs.voiceURI = ''; SK.prefs.voiceUS = true; SK.savePrefs(); }
 
-  /* ---------- Sound Effects (Louder Crisp Chimes) ---------- */
+  /* ---------- Sound Effects (Loud, Clear Chimes) ---------- */
   var audioCtx = null;
   function getAudioCtx() {
     if (!audioCtx && (window.AudioContext || window.webkitAudioContext)) {
@@ -49,45 +49,69 @@
     if (!ctx) return;
     var now = ctx.currentTime;
 
+    var comp = ctx.createDynamicsCompressor();
+    comp.threshold.setValueAtTime(-12, now);
+    comp.knee.setValueAtTime(10, now);
+    comp.ratio.setValueAtTime(6, now);
+    comp.attack.setValueAtTime(0.005, now);
+    comp.release.setValueAtTime(0.15, now);
+    comp.connect(ctx.destination);
+
     if (type === 'correct') {
-      // Crisp, bright two-note chime (C5 -> G5)
+      // Bright, loud ascending two-note bell (C5 -> G5 + octave harmonic)
       [523.25, 783.99].forEach(function (freq, idx) {
-        var osc = ctx.createOscillator();
+        var t0 = now + idx * 0.10;
+        var osc1 = ctx.createOscillator();
         var osc2 = ctx.createOscillator();
         var gain = ctx.createGain();
-        osc.type = 'triangle';
-        osc2.type = 'sine';
-        osc.frequency.setValueAtTime(freq, now + idx * 0.09);
-        osc2.frequency.setValueAtTime(freq * 2, now + idx * 0.09);
 
-        gain.gain.setValueAtTime(0.001, now + idx * 0.09);
-        gain.gain.exponentialRampToValueAtTime(0.45, now + idx * 0.09 + 0.015);
-        gain.gain.exponentialRampToValueAtTime(0.0001, now + idx * 0.09 + 0.42);
+        osc1.type = 'triangle';
+        osc2.type = 'sawtooth';
+        osc1.frequency.setValueAtTime(freq, t0);
+        osc2.frequency.setValueAtTime(freq * 2, t0);
 
-        osc.connect(gain);
-        osc2.connect(gain);
-        gain.connect(ctx.destination);
-        osc.start(now + idx * 0.09);
-        osc2.start(now + idx * 0.09);
-        osc.stop(now + idx * 0.09 + 0.44);
-        osc2.stop(now + idx * 0.09 + 0.44);
+        var subGain = ctx.createGain();
+        subGain.gain.setValueAtTime(0.25, t0);
+        osc2.connect(subGain);
+
+        gain.gain.setValueAtTime(0.001, t0);
+        gain.gain.exponentialRampToValueAtTime(0.95, t0 + 0.015);
+        gain.gain.exponentialRampToValueAtTime(0.0001, t0 + 0.48);
+
+        osc1.connect(gain);
+        subGain.connect(gain);
+        gain.connect(comp);
+
+        osc1.start(t0);
+        osc2.start(t0);
+        osc1.stop(t0 + 0.50);
+        osc2.stop(t0 + 0.50);
       });
     } else if (type === 'wrong') {
-      // Clear, punchy low double-tap (E3 -> C3)
-      [164.81, 130.81].forEach(function (freq, idx) {
-        var osc = ctx.createOscillator();
+      // Punchy, unmistakable low double-tap (E3 -> C3)
+      [196.00, 146.83].forEach(function (freq, idx) {
+        var t0 = now + idx * 0.13;
+        var osc1 = ctx.createOscillator();
+        var osc2 = ctx.createOscillator();
         var gain = ctx.createGain();
-        osc.type = 'triangle';
-        osc.frequency.setValueAtTime(freq, now + idx * 0.12);
 
-        gain.gain.setValueAtTime(0.001, now + idx * 0.12);
-        gain.gain.exponentialRampToValueAtTime(0.55, now + idx * 0.12 + 0.015);
-        gain.gain.exponentialRampToValueAtTime(0.0001, now + idx * 0.12 + 0.28);
+        osc1.type = 'sawtooth';
+        osc2.type = 'triangle';
+        osc1.frequency.setValueAtTime(freq, t0);
+        osc2.frequency.setValueAtTime(freq * 0.5, t0);
 
-        osc.connect(gain);
-        gain.connect(ctx.destination);
-        osc.start(now + idx * 0.12);
-        osc.stop(now + idx * 0.12 + 0.30);
+        gain.gain.setValueAtTime(0.001, t0);
+        gain.gain.exponentialRampToValueAtTime(0.95, t0 + 0.015);
+        gain.gain.exponentialRampToValueAtTime(0.0001, t0 + 0.34);
+
+        osc1.connect(gain);
+        osc2.connect(gain);
+        gain.connect(comp);
+
+        osc1.start(t0);
+        osc2.start(t0);
+        osc1.stop(t0 + 0.36);
+        osc2.stop(t0 + 0.36);
       });
     }
   };
