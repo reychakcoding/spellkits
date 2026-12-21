@@ -217,3 +217,18 @@ kbd { font: 500 12px/1 var(--font-mono); padding: 2px 5px; border: 1px solid var
   .kitname { font-size: 26px; }
 }
 @media (prefers-reduced-motion: reduce) { .pulse, .mic .dot, .voicelive .dot { animation: none; } }
+/* Popular Kits Library Modal */
+.lib-btn { width: 100%; margin-top: 10px; border-color: var(--accent); color: var(--accent); font-weight: 600; }
+.lib-btn:hover { background: var(--accent-soft); }
+.modal-backdrop { position: fixed; inset: 0; background: rgba(10, 14, 24, 0.55); display: grid; place-items: center; padding: 16px; z-index: 100; }
+.modal { background: var(--surface); border: 1px solid var(--line); border-radius: 14px; width: min(760px, 100%); max-height: 85vh; display: flex; flex-direction: column; overflow: hidden; box-shadow: 0 18px 40px rgba(0,0,0,0.28); }
+.modal-head { display: flex; justify-content: space-between; align-items: center; padding: 16px 20px; border-bottom: 1px solid var(--line); }
+.modal-head h2 { font: 600 22px/1.2 var(--font-word); }
+.modal-tabs { display: flex; gap: 6px; padding: 12px 20px; border-bottom: 1px solid var(--line); background: var(--bg); flex-wrap: wrap; }
+.modal-tabs button { border: 1px solid var(--line); background: var(--surface); border-radius: 999px; padding: 5px 13px; font-size: 13.5px; cursor: pointer; }
+.modal-tabs button.on { background: var(--accent); color: var(--on-accent); border-color: var(--accent); font-weight: 600; }
+.modal-body { padding: 16px 20px; overflow-y: auto; display: grid; gap: 10px; }
+.lib-card { display: flex; justify-content: space-between; align-items: center; gap: 14px; padding: 12px 14px; border: 1px solid var(--line); border-radius: 10px; }
+.lib-card strong { font: 600 16px var(--font-ui); display: block; }
+.lib-card span { font-size: 13px; color: var(--muted); }
+
