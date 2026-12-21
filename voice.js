@@ -4,7 +4,7 @@
   var $ = SK.$;
   var esc = SK.esc;
 
-  /* ---------- Text-to-Speech (American English Voices) ---------- */
+  /* ---------- Text-to-Speech (All English Voices Ranked) ---------- */
   var hasTTS = 'speechSynthesis' in window && typeof SpeechSynthesisUtterance !== 'undefined';
   function voices() { return hasTTS ? speechSynthesis.getVoices() : []; }
 
@@ -13,7 +13,8 @@
   var PREFERRED = [
     /natural/i,
     /google us english/i,
-    /\b(aria|jenny|guy|ava|andrew|emma|brian|christopher|steffan|samantha|allison|alex|zoe|nicky)\b/i,
+    /\b(aria|jenny|guy|ava|andrew|emma|brian|christopher|steffan|michelle|eric|ana|samantha|allison|alex|zoe|nicky|sonia|ryan|libby|natasha|william|clara|liam)\b/i,
+    /google uk english/i,
     /microsoft/i
   ];
 
@@ -96,29 +97,31 @@
   SK.fillVoiceSelect = function () {
     var sel = $('#voiceSel'); if (!sel) return;
     var available = voices().filter(function (v) { return /^en/i.test(v.lang) && !NOVELTY.test(v.name); });
-    available.sort(function (a, b) {
-      return (isUS(a) ? 0 : 100) + voiceScore(a) - ((isUS(b) ? 0 : 100) + voiceScore(b));
-    });
-    var defaultVoice = usVoices()[0] || available[0];
-    var choices = [];
-    function add(v) {
-      if (v && (!defaultVoice || v.voiceURI !== defaultVoice.voiceURI) && !choices.some(function (x) { return x.voiceURI === v.voiceURI; }) && choices.length < 6) {
-        choices.push(v);
-      }
-    }
-    add(available.find(function (v) { return v.voiceURI === SK.prefs.voiceURI; }));
-    available.forEach(add);
+    var usList = available.filter(isUS).sort(function (a, b) { return voiceScore(a) - voiceScore(b); });
+    var otherList = available.filter(function (v) { return !isUS(v); }).sort(function (a, b) { return voiceScore(a) - voiceScore(b); });
 
+    var defaultVoice = usList[0] || otherList[0];
     var defLabel = defaultVoice ? 'Default: ' + defaultVoice.name : 'Default (American English)';
-    sel.innerHTML = '<option value="">' + esc(defLabel) + '</option>' + choices.map(function (v) {
-      return '<option value="' + esc(v.voiceURI) + '">' + esc(v.name + ' (' + v.lang + ')') + '</option>';
-    }).join('');
-    sel.value = choices.some(function (v) { return v.voiceURI === SK.prefs.voiceURI; }) ? SK.prefs.voiceURI : '';
+
+    function optGroup(label, list) {
+      var filtered = list.filter(function (v) { return !defaultVoice || v.voiceURI !== defaultVoice.voiceURI; });
+      if (!filtered.length) return '';
+      return '<optgroup label="' + esc(label) + '">' + filtered.map(function (v) {
+        var cleanName = v.name.replace(/^Microsoft\s+/i, '').replace(/\s+Online\s+\(Natural\)\s+-\s+English.*$/i, ' (Natural)');
+        return '<option value="' + esc(v.voiceURI) + '">' + esc(cleanName + ' [' + v.lang + ']') + '</option>';
+      }).join('') + '</optgroup>';
+    }
+
+    sel.innerHTML = '<option value="">' + esc(defLabel) + '</option>' +
+      optGroup('American English (US)', usList) +
+      optGroup('Other English Accents', otherList);
+
+    sel.value = available.some(function (v) { return v.voiceURI === SK.prefs.voiceURI; }) ? SK.prefs.voiceURI : '';
     sel.disabled = !hasTTS;
     var hint = $('#voiceHint');
     if (hint) {
       hint.textContent = !hasTTS ? 'Spoken audio is unavailable in this browser.' :
-        'Tip: Microsoft Edge unlocks free US neural voices (Aria, Jenny, Andrew).';
+        available.length + ' English voices found. (Tip: Microsoft Edge unlocks 30+ free US neural voices.)';
     }
   };
   if (hasTTS) speechSynthesis.addEventListener('voiceschanged', SK.fillVoiceSelect);
@@ -138,7 +141,11 @@
   var SPOKEN_SYMBOL = { hyphen: '-', dash: '-', apostrophe: "'", space: ' ' };
   var SPOKEN_REPEAT = { double: 2, triple: 3 };
   var SPOKEN_ACCENT = { acute: '\u0301', aigu: '\u0301', grave: '\u0300', umlaut: '\u0308', diaeresis: '\u0308', dieresis: '\u0308', tilde: '\u0303', cedilla: '\u0327', circumflex: '\u0302' };
-  var SPOKEN_FILLER = new Set(['capital', 'uppercase', 'upper', 'lowercase', 'lower', 'small', 'letter', 'letters', 'case', 'the', 'and', 'then', 'um', 'uh', 'uhm', 'er', 'erm', 'hm', 'hmm', 'mm', 'ok', 'okay', 'so']);
+  var SPOKEN_FILLER = new Set([
+    'capital', 'uppercase', 'upper', 'lowercase', 'lower', 'small', 'letter', 'letters', 'case',
+    'the', 'and', 'then', 'um', 'uh', 'uhm', 'er', 'erm', 'hm', 'hmm', 'mm', 'ok', 'okay', 'so',
+    'spell', 'spelling', 'word', 'is'
+  ]);
 
   function spelledTokens(transcript) {
     var s = String(transcript || '').normalize('NFC');
@@ -177,9 +184,17 @@
     return merged.join(' ');
   }
 
+  function currentTargetFolded() {
+    var w = SK.P && SK.P.queue && SK.P.queue[SK.P.i];
+    if (!w || !w.word) return '';
+    return SK.foldMarks(String(w.word).toLowerCase()).replace(/[^a-z]/g, '');
+  }
+
   function parseSpelled(transcript) {
     var toks = spelledTokens(transcript), out = '', kept = 0, dropped = 0, times = 1;
     var low = function (k) { return toks[k] ? toks[k].toLowerCase() : ''; };
+    var targetFold = currentTargetFolded();
+
     for (var i = 0; i < toks.length; i++) {
       var raw = toks[i], t = raw.toLowerCase();
       if (SPOKEN_REPEAT[t]) { times = SPOKEN_REPEAT[t]; continue; }
@@ -194,9 +209,16 @@
       }
       if (t in SPOKEN_SYMBOL) { out += SPOKEN_SYMBOL[t]; kept++; times = 1; continue; }
       if (SPOKEN_FILLER.has(t)) continue;
+
       if (raw.length > 1 && /^\p{L}+$/u.test(raw) && raw === raw.toUpperCase() && raw !== raw.toLowerCase()) {
         out += raw.toLowerCase(); kept += raw.length; times = 1; continue;
       }
+
+      var foldedTok = SK.foldMarks(t).replace(/[^a-z]/g, '');
+      if (foldedTok.length >= 3 && targetFold && foldedTok === targetFold && out === '') {
+        out += t; kept += t.length; times = 1; continue;
+      }
+
       dropped++; times = 1;
     }
     return { text: out.replace(/ {2,}/g, ' ').replace(/^ | $/g, '').normalize('NFC'), kept: kept, dropped: dropped };
