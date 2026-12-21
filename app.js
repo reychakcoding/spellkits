@@ -815,102 +815,23 @@
     }
   });
 
-  /* ---------- Popular Kits Library & 791-Page CWL PDF Parser ---------- */
+    /* ---------- Popular Kits Library (2027 WOTC + Built-In 2004 CWL) ---------- */
   var libTab = 'One Bee';
   var cwlLetter = 'A';
   var newKitForm = $('#newKit');
-  if (newKitForm && window.SK_LIBRARY) {
+  if (newKitForm && (window.SK_LIBRARY || window.SK_CWL)) {
     newKitForm.insertAdjacentHTML('afterend', '<button type="button" class="btn lib-btn" id="openLibBtn">Browse Popular Kits</button>');
   }
 
-  function parseFullCWLPdfText(rawText) {
-    var lines = String(rawText || '').split(/\r?\n/).map(function (l) { return l.trim(); }).filter(Boolean);
-    var skipLine = /^(2004 Scripps National Spelling Bee|Consolidated Word List|Words Appearing|Page \d+ of \d+)/i;
-    var posRe = /^(n|v|adj|adv|pron|prep|conj|interj|n pl|pron pl|adj\/adv|v\/n)$/i;
-    var pronRe = /^\/.*\/$/;
-    var originRe = /^(L|Gk|F|E|It|Sp|G|D|Ar|Skt|Jpn|Chin|Russ|Heb|ON|AF|OProv|Catal|Pg|Hindi|Malay|Tupi|Nahuatl|Algonquian|ISV|Ecf|Ecff|Gmc|Celt|IrGael|ScotGael|Sw|Norw|Pol|Czech|Hung|Turk|Per|Tamil|American|British|African|geog|name|imit|acronym|unknown)/;
-
-    var entriesByLetter = {};
-    'ABCDEFGHIJKLMNOPQRSTUVWXYZ'.split('').forEach(function (L) { entriesByLetter[L] = []; });
-    var seen = new Set();
-
-    var cur = null;
-    function flushCur() {
-      if (!cur || !cur.word) return;
-      var w = cur.word.replace(/^\\+/, '').trim();
-      var first = w.charAt(0).toUpperCase();
-      if (!entriesByLetter[first]) return;
-      var key = w.toLowerCase();
-      if (seen.has(key)) return;
-      seen.add(key);
-
-      var bodyLines = cur.body.filter(function (b) { return !skipLine.test(b) && !pronRe.test(b); });
-      var origin = '';
-      if (bodyLines.length && originRe.test(bodyLines[0]) && bodyLines[0].length < 45 && !/[.!?]$/.test(bodyLines[0])) {
-        origin = bodyLines.shift().replace(/\$/g, '');
-      }
-      var fullText = bodyLines.join(' ').replace(/\s+/g, ' ').trim();
-      var def = fullText, sen = '';
-      var splitMatch = fullText.match(/^(.*?\.)\s+([A-Z“"'].*[.!?]["”']?)$/);
-      if (splitMatch && splitMatch[2].toLowerCase().indexOf(w.toLowerCase().slice(0, 4)) !== -1) {
-        def = splitMatch[1].trim();
-        sen = splitMatch[2].trim();
-      }
-      entriesByLetter[first].push({
-        word: w,
-        pos: cur.pos || '',
-        origin: origin,
-        definition: def,
-        sentence: sen
-      });
-    }
-
-    for (var i = 0; i < lines.length; i++) {
-      var line = lines[i];
-      if (skipLine.test(line)) continue;
-      var next = lines[i + 1] || '';
-      var isHeadword = /^[A-Za-zÀ-ÖØ-öø-ÿ][A-Za-zÀ-ÖØ-öø-ÿ'-]{1,35}$/.test(line) &&
-        (posRe.test(next) || pronRe.test(next) || /^[A-Za-zÀ-ÖØ-öø-ÿ][A-Za-zÀ-ÖØ-öø-ÿ'-]{1,35}$/.test(next));
-
-      if (isHeadword && !posRe.test(line)) {
-        flushCur();
-        cur = { word: line, pos: '', body: [] };
-        if (posRe.test(next)) {
-          cur.pos = next.toLowerCase();
-          i++;
-        }
-      } else if (cur) {
-        cur.body.push(line);
-      }
-    }
-    flushCur();
-
-    var built = [];
-    var BATCH = 250;
-    'ABCDEFGHIJKLMNOPQRSTUVWXYZ'.split('').forEach(function (L) {
-      var list = entriesByLetter[L];
-      list.sort(function (a, b) { return a.word.localeCompare(b.word); });
-      for (var k = 0; k < list.length; k += BATCH) {
-        var part = Math.floor(k / BATCH) + 1;
-        var slice = list.slice(k, k + BATCH);
-        built.push({
-          id: 'cwl-2004-' + L.toLowerCase() + '-' + part,
-          tier: '2004 CWL',
-          letter: L,
-          name: '2004 CWL: Letter ' + L + ' (Part ' + part + ')',
-          range: slice[0].word + ' – ' + slice[slice.length - 1].word,
-          words: slice
-        });
-      }
-    });
-    return built;
+  function allLibraryPacks() {
+    return (window.SK_LIBRARY || []).concat(window.SK_CWL || []);
   }
 
   function openLibrary() {
     var existing = $('#libModal');
     if (existing) existing.remove();
     var tiers = ['One Bee', 'Two Bee', 'Three Bee', '2004 CWL'];
-    var allPacks = (window.SK_LIBRARY || []).concat(cwlPacks);
+    var allPacks = allLibraryPacks();
     var packs = allPacks.filter(function (p) {
       if (p.tier !== libTab) return false;
       if (libTab === '2004 CWL') return p.letter === cwlLetter;
@@ -928,14 +849,9 @@
               return '<option value="' + L + '"' + (L === cwlLetter ? ' selected' : '') + '>Letter ' + L + ' (' + count + (count === 1 ? ' part' : ' parts') + ')</option>';
             }).join('') + '</select>' +
           '</div>' +
-          '<div>' +
-            '<label class="btn primary" for="cwlPdfInput">' + (cwlPacks.length ? 'Reload full_cwl.pdf' : 'Load full_cwl.pdf (All 791 Pages)') + '</label>' +
-            '<input class="sr" id="cwlPdfInput" type="file" accept=".pdf,application/pdf">' +
-          '</div>' +
+          '<span class="hint">~250 words per part · Click "Fill in missing details" after downloading</span>' +
         '</div>'
       : '';
-
-    var emptyCwlMsg = '<p class="hint">Click <b>Load full_cwl.pdf (All 791 Pages)</b> above and select your <code>full_cwl.pdf</code> file once. Your browser will automatically organize all 24,000+ words alphabetically from <b>Letter A (Part 1)</b> through <b>Letter Z</b> with definitions, origins, and sample sentences included!</p>';
 
     var html = '<div class="modal-backdrop" id="libModal">' +
       '<div class="modal" role="dialog" aria-modal="true" aria-labelledby="libTitle">' +
@@ -946,10 +862,9 @@
         letterBar +
         '<div class="modal-body">' + (packs.length ? packs.map(function (p) {
           var already = installedNames.has(nz(p.name));
-          var hasClues = p.words.some(function (w) { return typeof w === 'object' && w.definition; });
-          return '<div class="lib-card"><div><strong>' + esc(p.name) + '</strong><span>' + p.words.length + ' words · ' + esc(p.range) + (hasClues ? ' · Includes clues' : '') + '</span></div>' +
+          return '<div class="lib-card"><div><strong>' + esc(p.name) + '</strong><span>' + p.words.length + ' words · ' + esc(p.range) + '</span></div>' +
             '<button type="button" class="btn' + (already ? '' : ' primary') + '" data-lib-add="' + esc(p.id) + '">' + (already ? 'Added (Add copy)' : 'Download to Kits') + '</button></div>';
-        }).join('') : (libTab === '2004 CWL' ? emptyCwlMsg : '<p class="hint">No parts found.</p>')) + '</div>' +
+        }).join('') : '<p class="hint">No parts found for Letter ' + esc(cwlLetter) + '.</p>') + '</div>' +
       '</div></div>';
     document.body.insertAdjacentHTML('beforeend', html);
   }
@@ -958,21 +873,6 @@
     if (e.target.id === 'cwlLetterSel') {
       cwlLetter = e.target.value;
       openLibrary();
-    } else if (e.target.id === 'cwlPdfInput' && e.target.files && e.target.files[0]) {
-      var file = e.target.files[0];
-      var body = $('#libModal .modal-body');
-      if (body) body.innerHTML = '<p class="hint pulse">Parsing all 791 pages of ' + esc(file.name) + '… This takes about 5–10 seconds.</p>';
-      file.arrayBuffer().then(SK.pdfToText).then(function (txt) {
-        cwlPacks = parseFullCWLPdfText(txt);
-        saveCWL();
-        openLibrary();
-        var totalW = cwlPacks.reduce(function (acc, p) { return acc + p.words.length; }, 0);
-        setStatus('Loaded ' + totalW.toLocaleString() + ' words across ' + cwlPacks.length + ' alphabetical CWL parts!');
-      }).catch(function () {
-        openLibrary();
-        setStatus('Could not parse ' + file.name + '.');
-      });
-      e.target.value = '';
     }
   });
 
@@ -984,26 +884,17 @@
     var addBtn = e.target.closest('[data-lib-add]');
     if (addBtn) {
       var id = addBtn.getAttribute('data-lib-add');
-      var allPacks = (window.SK_LIBRARY || []).concat(cwlPacks);
-      var pack = allPacks.find(function (p) { return p.id === id; });
+      var pack = allLibraryPacks().find(function (p) { return p.id === id; });
       if (!pack) return;
       var newKit = {
         id: uid(),
         name: pack.name,
         created: Date.now(),
         updated: Date.now(),
-        words: pack.words.map(function (item) {
-          if (typeof item === 'string') {
-            return { id: uid(), word: item, pos: '', origin: '', definition: '', sentence: '' };
-          }
-          return {
-            id: uid(),
-            word: item.word,
-            pos: item.pos || '',
-            origin: item.origin || '',
-            definition: item.definition || '',
-            sentence: item.sentence || ''
-          };
+        words: pack.words.map(function (w) {
+          return typeof w === 'string'
+            ? { id: uid(), word: w, pos: '', origin: '', definition: '', sentence: '' }
+            : { id: uid(), word: w.word, pos: w.pos || '', origin: w.origin || '', definition: w.definition || '', sentence: w.sentence || '' };
         })
       };
       kits.push(newKit);
