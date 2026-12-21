@@ -33,7 +33,7 @@
   SK.savePrefs = function () { SK.writeJSON(PREF_KEY, SK.prefs); };
   if (!SK.prefs.voiceUS) { SK.prefs.voiceURI = ''; SK.prefs.voiceUS = true; SK.savePrefs(); }
 
-  /* ---------- Sound Effects (Subtle Web Audio Chimes) ---------- */
+  /* ---------- Sound Effects (Louder Crisp Chimes) ---------- */
   var audioCtx = null;
   function getAudioCtx() {
     if (!audioCtx && (window.AudioContext || window.webkitAudioContext)) {
@@ -50,34 +50,44 @@
     var now = ctx.currentTime;
 
     if (type === 'correct') {
-      // Warm ascending two-note bell (C5 -> G5)
+      // Crisp, bright two-note chime (C5 -> G5)
       [523.25, 783.99].forEach(function (freq, idx) {
         var osc = ctx.createOscillator();
+        var osc2 = ctx.createOscillator();
         var gain = ctx.createGain();
-        osc.type = 'sine';
+        osc.type = 'triangle';
+        osc2.type = 'sine';
         osc.frequency.setValueAtTime(freq, now + idx * 0.09);
+        osc2.frequency.setValueAtTime(freq * 2, now + idx * 0.09);
+
         gain.gain.setValueAtTime(0.001, now + idx * 0.09);
-        gain.gain.exponentialRampToValueAtTime(0.14, now + idx * 0.09 + 0.02);
-        gain.gain.exponentialRampToValueAtTime(0.0001, now + idx * 0.09 + 0.35);
+        gain.gain.exponentialRampToValueAtTime(0.45, now + idx * 0.09 + 0.015);
+        gain.gain.exponentialRampToValueAtTime(0.0001, now + idx * 0.09 + 0.42);
+
         osc.connect(gain);
+        osc2.connect(gain);
         gain.connect(ctx.destination);
         osc.start(now + idx * 0.09);
-        osc.stop(now + idx * 0.09 + 0.36);
+        osc2.start(now + idx * 0.09);
+        osc.stop(now + idx * 0.09 + 0.44);
+        osc2.stop(now + idx * 0.09 + 0.44);
       });
     } else if (type === 'wrong') {
-      // Understated soft low double-tap (E3 -> C3)
+      // Clear, punchy low double-tap (E3 -> C3)
       [164.81, 130.81].forEach(function (freq, idx) {
         var osc = ctx.createOscillator();
         var gain = ctx.createGain();
         osc.type = 'triangle';
-        osc.frequency.setValueAtTime(freq, now + idx * 0.11);
-        gain.gain.setValueAtTime(0.001, now + idx * 0.11);
-        gain.gain.exponentialRampToValueAtTime(0.16, now + idx * 0.11 + 0.015);
-        gain.gain.exponentialRampToValueAtTime(0.0001, now + idx * 0.11 + 0.22);
+        osc.frequency.setValueAtTime(freq, now + idx * 0.12);
+
+        gain.gain.setValueAtTime(0.001, now + idx * 0.12);
+        gain.gain.exponentialRampToValueAtTime(0.55, now + idx * 0.12 + 0.015);
+        gain.gain.exponentialRampToValueAtTime(0.0001, now + idx * 0.12 + 0.28);
+
         osc.connect(gain);
         gain.connect(ctx.destination);
-        osc.start(now + idx * 0.11);
-        osc.stop(now + idx * 0.11 + 0.24);
+        osc.start(now + idx * 0.12);
+        osc.stop(now + idx * 0.12 + 0.30);
       });
     }
   };
