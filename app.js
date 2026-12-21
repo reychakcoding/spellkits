@@ -36,7 +36,7 @@
   }
 
   var kitId = kits.length ? kits[0].id : null;
-  SK.view = 'kit'; // 'kit' | 'missed' | 'practice' | 'results'
+  SK.view = 'kit';
   SK.P = null;
 
   var editId = null, draft = null, lastRemoved = null, confirmDel = false;
@@ -271,7 +271,6 @@
       '<ul id="rows" class="rows"></ul>' +
     '</section>';
   }
-
   function renderMeta() {
     var el = $('#kitMeta'); if (!el) return;
     if (SK.view === 'missed') {
@@ -382,7 +381,7 @@
             '<button type="submit" class="btn primary" id="goBtn">Check spelling</button><button type="button" class="btn quiet" id="skipBtn" data-act="skip">I don\'t know</button></div>' +
           (SK.hasSR
             ? '<div class="voicerow"><label class="chk"><input type="checkbox" id="voiceAuto"' + ((SK.prefs.voiceAuto || (P && P.voiceMode)) ? ' checked' : '') + '> Auto-submit after speaking</label>' +
-              '<span class="hint voicekeys">Press <kbd>V</kbd> or <kbd>Space</kbd> to start/stop, or <kbd>Alt</kbd>+<kbd>V</kbd> while typing.</span></div>' +
+              '<span class="hint voicekeys">Say <b>definition</b>, <b>origin</b>, <b>sentence</b>, <b>repeat</b>, <b>clear</b>, <b>skip</b>, or <b>done</b>.</span></div>' +
               '<div class="voicelive" id="voiceLive"></div><span class="sr" id="voiceSay" role="status" aria-live="polite"></span>'
             : '<p class="hint">Spell Aloud requires Chrome, Edge, or Safari.</p>') +
           '<div class="fb" id="fb" role="status" aria-live="polite"></div>' +
@@ -429,7 +428,7 @@
 
     if (P.voiceMode && SK.hasSR) {
       SK.speak([w.word], function () {
-        if (SK.P === P && P.stage === 'asking') SK.voiceStart();
+        if (SK.P === P && P.stage === 'asking') SK.voiceStart(false);
       });
     } else if (SK.prefs.autoplay) {
       SK.speak(SK.fullParts(w));
@@ -437,11 +436,37 @@
   }
 
   function nextStep() {
+    clearTimeout(advanceTimer);
+    SK.voiceAbort();
     var P = SK.P;
     if (!P) return;
     if (P.i < P.queue.length - 1) { P.i++; showWord(); }
     else { SK.stopSpeech(); SK.view = 'results'; renderMain(); }
   }
+
+  /* ---------- Voice Commands Handler ---------- */
+  SK.onVoiceCommand = function (cmd) {
+    var P = SK.P;
+    if (!P || SK.view !== 'practice') return;
+    if (cmd === 'next') {
+      if (P.stage === 'checked') nextStep();
+      return;
+    }
+    if (P.stage !== 'asking') return;
+    var w = P.queue[P.i];
+    if (cmd === 'skip') {
+      finishWord('', true, true);
+      return;
+    }
+    var resumeMic = function () {
+      if (SK.P === P && P.stage === 'asking') SK.voiceStart(true);
+    };
+    if (cmd === 'repeat') {
+      SK.speak([w.word], resumeMic);
+    } else if (cmd === 'definition' || cmd === 'origin' || cmd === 'sentence' || cmd === 'pos') {
+      SK.speak(SK.clueParts(w, cmd), resumeMic);
+    }
+  };
 
   function finishWord(attempt, skipped, spoken) {
     clearTimeout(advanceTimer);
@@ -473,7 +498,7 @@
       html = '<div class="fbbox no"><h3>' + (skipped ? 'Skipped' : 'Not quite') + '</h3>' +
         (skipped ? '' : '<div><div class="splabel">' + (spoken ? 'You spelled aloud' : 'You wrote') + '</div><div class="spell">' + spellHtml(d.xa, d.am, 'x') + '</div></div>') +
         '<div><div class="splabel">Correct spelling</div><div class="spell">' + spellHtml(d.yb, d.bm, 'm') + '</div></div>' +
-        '<p class="hint">Saved to your Missed Words tab.</p>' +
+        '<p class="hint">Saved to your Missed Words tab.' + (P.voiceMode ? ' Say <b>"skip"</b> to advance immediately.' : '') + '</p>' +
         '<div class="improw">' + (SK.hasTTS ? '<button type="button" class="btn" data-act="hearSpelling">Hear it spelled out</button>' : '') + mwLink(w.word) + '</div></div>';
     }
 
@@ -488,13 +513,16 @@
     if (P.voiceMode) {
       if (ok) {
         SK.speak(['Correct.'], function () {
-          advanceTimer = setTimeout(function () { if (SK.P === P && P.stage === 'checked') nextStep(); }, 900);
-        });
+          advanceTimer = setTimeout(function () { if (SK.P === P && P.stage === 'checked') nextStep(); }, 750);
+        }, Math.max(1.15, SK.prefs.rate));
       } else {
+        // Group letters cleanly and speak faster (1.25x), while listening for "skip" to cut short!
         var letters = Array.from(w.word).filter(function (c) { return c.trim(); }).map(function (c) { return c === '-' ? 'hyphen' : c.toUpperCase(); });
-        SK.speak(['Incorrect. The spelling is'].concat(letters), function () {
-          advanceTimer = setTimeout(function () { if (SK.P === P && P.stage === 'checked') nextStep(); }, 1200);
-        });
+        SK.voiceListenForSkip();
+        SK.speak(['Incorrect.', letters.join(', ')], function () {
+          SK.voiceAbort();
+          advanceTimer = setTimeout(function () { if (SK.P === P && P.stage === 'checked') nextStep(); }, 800);
+        }, Math.max(1.25, SK.prefs.rate + 0.25));
       }
     }
   }
@@ -703,7 +731,7 @@
     reveal: function (t) { SK.P.revealed[t.dataset.clue] = true; renderClues(SK.P.queue[SK.P.i]); },
     toggleAudio: function () { SK.prefs.audioOnly = !SK.prefs.audioOnly; SK.savePrefs(); SK.P.revealed = {}; renderClues(SK.P.queue[SK.P.i]); },
     skip: function () { if (SK.P && SK.P.stage === 'asking') finishWord('', true); },
-    voice: function () { if (SK.V.on) SK.voiceStop(); else SK.voiceStart(); },
+    voice: function () { if (SK.V.on) SK.voiceStop(); else SK.voiceStart(false); },
     hearSpelling: function () { if (SK.P) SK.speak(Array.from(SK.P.queue[SK.P.i].word).filter(function (c) { return c.trim(); }).map(function (c) { return c === '-' ? 'hyphen' : c.toUpperCase(); })); },
     end: function () { clearTimeout(advanceTimer); SK.stopSpeech(); defFix = null; var wasM = SK.P && SK.P.fromMissedTab; SK.P = null; SK.view = wasM ? 'missed' : 'kit'; renderMain(); },
     again: function () { startPractice(null, !!(SK.P && SK.P.fromMissedTab)); },
@@ -784,10 +812,10 @@
     var isInput = a && (a.tagName === 'INPUT' || a.tagName === 'TEXTAREA' || a.tagName === 'SELECT');
     if (e.altKey && e.code === 'KeyV' && SK.P.stage === 'asking') {
       e.preventDefault();
-      if (SK.V.on) SK.voiceStop(); else SK.voiceStart();
+      if (SK.V.on) SK.voiceStop(); else SK.voiceStart(false);
     } else if (!isInput && (e.code === 'KeyV' || e.key === ' ') && SK.P.stage === 'asking') {
       e.preventDefault();
-      if (SK.V.on) SK.voiceStop(); else SK.voiceStart();
+      if (SK.V.on) SK.voiceStop(); else SK.voiceStart(false);
     }
   });
 
