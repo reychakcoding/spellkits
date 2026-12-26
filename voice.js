@@ -8,7 +8,8 @@
   var audioCache = {};
   var isSpeaking = false;
 
-  SK.V = {
+  SK.voices = voices;
+  SK.V = SK.V || {
     voiceURI: '__human_dict__',
     rate: 0.92,
     autoSubmit: true,
@@ -25,10 +26,11 @@
       if (an !== bn) return an - bn;
       return a.name.localeCompare(b.name);
     });
+    SK.voices = voices;
     SK.fillVoiceSelect();
   }
 
-  SK.fillVoiceSelect = function () {
+  SK.fillVoiceSelect = SK.populateVoices = function () {
     var sel = document.getElementById('voiceSelect');
     if (!sel) return;
     var cur = SK.V.voiceURI;
@@ -45,6 +47,10 @@
     if (info) {
       info.textContent = 'Real Human Dictionary Audio + ' + voices.length + ' browser voices ready.';
     }
+  };
+
+  SK.initVoice = function () {
+    loadVoices();
   };
 
   if (synth) {
@@ -147,7 +153,7 @@
       });
   }
 
-  SK.speak = function (text, opts) {
+  SK.say = SK.speak = function (text, opts) {
     if (typeof opts === 'function') opts = { onend: opts };
     opts = opts || {};
     if (!text) return;
