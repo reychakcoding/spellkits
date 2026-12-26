@@ -437,7 +437,7 @@
     } catch (err) {}
   };
 
-  SK.stopListen = function () {
+  SK.stopListen = SK.voiceAbort = function () {
     clearTimeout(voiceTimer);
     if (SK.rec) {
       try { SK.rec.abort(); } catch (e) {}
