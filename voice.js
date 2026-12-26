@@ -2,13 +2,20 @@
 (function () {
   var SK = window.SK = window.SK || {};
   var synth = window.speechSynthesis;
+  var SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
   var voices = [];
   var voiceTimer = null;
   var activeAudio = null;
   var audioCache = {};
   var isSpeaking = false;
 
+  SK.hasRec = !!SpeechRecognition;
+  SK.canListen = !!SpeechRecognition;
+  SK.micIcon = '🎙️ ';
   SK.voices = voices;
+  SK.rec = null;
+  SK.listening = false;
+
   SK.V = SK.V || {
     voiceURI: '__human_dict__',
     rate: 0.92,
@@ -85,14 +92,28 @@
     if (typeof synth.onvoiceschanged !== 'undefined') {
       synth.onvoiceschanged = loadVoices;
     }
-    // Edge often populates voices 100-800ms after DOMContentLoaded, after app.js runs
-    var tries = 0;
-    var poll = setInterval(function () {
+  }
+
+  // Keep #voiceSelect populated even after app.js renders the DOM
+  function ensureVoiceDropdown() {
+    var sel = document.getElementById('voiceSelect');
+    if (sel && sel.options.length <= 1) {
       loadVoices();
       SK.fillVoiceSelect();
-      if (voices.length > 1 || ++tries > 15) clearInterval(poll);
-    }, 250);
+    }
   }
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', ensureVoiceDropdown);
+  } else {
+    setTimeout(ensureVoiceDropdown, 50);
+  }
+  var pollCount = 0;
+  var pollTimer = setInterval(function () {
+    ensureVoiceDropdown();
+    if ((voices.length > 1 && document.getElementById('voiceSelect') && document.getElementById('voiceSelect').options.length > 1) || ++pollCount > 20) {
+      clearInterval(pollTimer);
+    }
+  }, 250);
 
   function pickBrowserVoice() {
     if (!voices.length && synth) loadVoices();
@@ -340,10 +361,6 @@
   };
 
   /* ---------- 4. Speech Recognition Loop ---------- */
-  var SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
-  SK.rec = null;
-  SK.listening = false;
-
   SK.updateMicUI = function () {
     var btn = document.getElementById('micBtn');
     var bar = document.getElementById('voiceBar');
@@ -351,7 +368,7 @@
       btn.classList.toggle('on', !!SK.listening);
       btn.textContent = SK.listening
         ? (SK.V.alwaysOn ? '● Mic Always On' : '● Listening...')
-        : (SK.V.alwaysOn ? 'Mic Paused' : 'Spell aloud');
+        : (SK.V.alwaysOn ? 'Mic Paused' : SK.micIcon + 'Spell Aloud');
     }
     if (bar) {
       bar.classList.toggle('on', !!SK.listening);
