@@ -1,4 +1,4 @@
-/* Speech synthesis (Real Human Dictionary Audio + Browser Voices) & Smart Voice Spelling */
+/* Real Human Dictionary Audio + Browser Voices + Echo-Free Smart Voice Spelling */
 (function () {
   var SK = window.SK = window.SK || {};
   var synth = window.speechSynthesis;
@@ -8,7 +8,7 @@
   var audioCache = {};
   var isSpeaking = false;
 
-  SK.voice = {
+  SK.V = {
     voiceURI: '__human_dict__',
     rate: 0.92,
     autoSubmit: true,
@@ -31,7 +31,7 @@
   SK.fillVoiceSelect = function () {
     var sel = document.getElementById('voiceSelect');
     if (!sel) return;
-    var cur = SK.voice.voiceURI;
+    var cur = SK.V.voiceURI;
     var html = '<option value="__human_dict__">★ Real Human Voice (Dictionary Audio)</option>';
     html += voices.map(function (v) {
       return '<option value="' + v.voiceURI.replace(/"/g, '&quot;') + '">' +
@@ -41,7 +41,7 @@
     sel.value = cur || '__human_dict__';
     if (!sel.value) sel.value = '__human_dict__';
 
-    var info = document.getElementById('voiceCount');
+    var info = document.getElementById('voiceHint') || document.getElementById('voiceCount');
     if (info) {
       info.textContent = 'Real Human Dictionary Audio + ' + voices.length + ' browser voices ready.';
     }
@@ -56,33 +56,33 @@
 
   function pickBrowserVoice() {
     if (!voices.length && synth) loadVoices();
-    if (SK.voice.voiceURI && SK.voice.voiceURI !== '__human_dict__') {
-      var found = voices.find(function (v) { return v.voiceURI === SK.voice.voiceURI; });
+    if (SK.V.voiceURI && SK.V.voiceURI !== '__human_dict__') {
+      var found = voices.find(function (v) { return v.voiceURI === SK.V.voiceURI; });
       if (found) return found;
     }
     return voices[0] || null;
   }
 
-  /* ---------- Echo-Safe Speech Gate (Prevents Mic From Hearing Narrator) ---------- */
+  /* ---------- 2. Echo-Safe Speech Gate (Mutes Mic While Narrator Speaks) ---------- */
   function beginSpeaking() {
     isSpeaking = true;
-    if (SK.rec && SK.isListening) {
+    if (SK.rec && SK.listening) {
       try { SK.rec.abort(); } catch (e) {}
     }
   }
 
   function endSpeaking() {
     isSpeaking = false;
-    if (SK.voice.alwaysOn && SK.view === 'practice') {
+    if (SK.V.alwaysOn && SK.view === 'practice') {
       setTimeout(function () {
-        if (!isSpeaking && SK.voice.alwaysOn && SK.view === 'practice' && !SK.isListening) {
-          SK.startListening(true);
+        if (!isSpeaking && SK.V.alwaysOn && SK.view === 'practice' && !SK.listening) {
+          SK.startListen(true);
         }
-      }, 380);
+      }, 400);
     }
   }
 
-  SK.stopSpeaking = function () {
+  SK.stopSpeak = SK.stopSpeaking = function () {
     if (activeAudio) {
       try { activeAudio.pause(); activeAudio.src = ''; } catch (e) {}
       activeAudio = null;
@@ -102,7 +102,7 @@
     var u = new SpeechSynthesisUtterance(text);
     var v = pickBrowserVoice();
     if (v) u.voice = v;
-    u.rate = opts.rate || SK.voice.rate || 0.92;
+    u.rate = opts.rate || SK.V.rate || 0.92;
     u.pitch = 1;
     u.onend = function () {
       if (opts.onend) opts.onend();
@@ -126,7 +126,6 @@
         if (Array.isArray(data)) {
           for (var i = 0; i < data.length && !url; i++) {
             var phs = data[i].phonetics || [];
-            // Prefer US audio first, then any valid mp3
             for (var j = 0; j < phs.length; j++) {
               if (phs[j].audio && /-us\.mp3$/i.test(phs[j].audio)) { url = phs[j].audio; break; }
             }
@@ -154,9 +153,9 @@
       activeAudio = null;
     }
 
-    var clean = text.trim();
+    var clean = String(text).trim();
     var isSingleWord = /^[a-zA-Z'-]+$/.test(clean);
-    var useHuman = SK.voice.voiceURI === '__human_dict__' && isSingleWord && !opts.forceBrowser;
+    var useHuman = SK.V.voiceURI === '__human_dict__' && isSingleWord && !opts.forceBrowser;
 
     if (!useHuman) {
       speakBrowser(clean, opts);
@@ -171,7 +170,7 @@
       }
       var audio = new Audio(url);
       activeAudio = audio;
-      audio.playbackRate = Math.min(1.3, Math.max(0.7, (opts.rate || SK.voice.rate || 0.92) / 0.92));
+      audio.playbackRate = Math.min(1.3, Math.max(0.7, (opts.rate || SK.V.rate || 0.92) / 0.92));
       audio.onended = function () {
         activeAudio = null;
         if (opts.onend) opts.onend();
@@ -194,7 +193,7 @@
     speakBrowser(word + '. ' + letters + '. ' + word + '.', { rate: 0.85, forceBrowser: true });
   };
 
-  /* ---------- 2. Smart Voice Spelling Parser ---------- */
+  /* ---------- 3. Smart Voice Spelling Parser ---------- */
   var LETTER_ALIASES = {
     a: 'a', ay: 'a', eh: 'a',
     b: 'b', bee: 'b', be: 'b',
@@ -253,7 +252,7 @@
     zulu: 'z', zebra: 'z'
   };
 
-  function extractSpelledLetters(transcript, targetWord) {
+  SK.parseSpeech = function (transcript, targetWord) {
     var clean = (transcript || '').toLowerCase()
       .replace(/\bdouble\s+u\b/g, 'w')
       .replace(/\bdouble\s+([a-z])\b/g, '$1 $1')
@@ -262,14 +261,13 @@
       .trim();
 
     if (!clean) return '';
-
-    // Handle "B as in boy" or "B for boy"
     clean = clean.replace(/\b([a-z])\s+(?:as in|for|like)\s+([a-z]+)\b/g, '$1');
 
     var tokens = clean.split(' ');
-    var target = (targetWord || '').toLowerCase().replace(/[^a-z]/g, '');
+    var target = (targetWord || (SK.P && SK.P.list && SK.P.list[SK.P.i] && SK.P.list[SK.P.i].word) || '')
+      .toLowerCase().replace(/[^a-z]/g, '');
 
-    // Strip the spoken target word if the speller said it at the start and/or end
+    // Strip the spoken word if the speller said it before and/or after spelling
     if (target && tokens.length > 1 && tokens[0] === target) tokens.shift();
     if (target && tokens.length > 1 && tokens[tokens.length - 1] === target) tokens.pop();
 
@@ -286,27 +284,44 @@
       } else if (NATO[tok] && tokens.length > 1) {
         letters.push(NATO[tok]);
       } else if (tok !== target && tokens.length > 1) {
-        // Edge Speech Recognition often merges rapid spelled letters into chunks like "armat" + "ure"
+        // Split merged letter chunks like "armat" + "ure" into individual letters
         for (var c = 0; c < tok.length; c++) {
           letters.push(tok[c]);
         }
       }
     }
     return letters.join('');
-  }
+  };
 
-  /* ---------- 3. Speech Recognition Loop ---------- */
+  /* ---------- 4. Speech Recognition Loop ---------- */
   var SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
   SK.rec = null;
-  SK.isListening = false;
+  SK.listening = false;
 
-  SK.startListening = function (silent) {
+  SK.updateMicUI = function () {
+    var btn = document.getElementById('micBtn');
+    var bar = document.getElementById('voiceBar');
+    if (btn) {
+      btn.classList.toggle('on', !!SK.listening);
+      btn.textContent = SK.listening
+        ? (SK.V.alwaysOn ? '● Mic Always On' : '● Listening...')
+        : (SK.V.alwaysOn ? 'Mic Paused' : 'Spell aloud');
+    }
+    if (bar) {
+      bar.classList.toggle('on', !!SK.listening);
+    }
+  };
+
+  SK.startListen = function (silent) {
     if (!SpeechRecognition) {
-      if (!silent && SK.onVoiceStatus) SK.onVoiceStatus('Voice recognition is not supported in this browser. Try Microsoft Edge or Chrome.');
+      if (!silent) {
+        var st = document.getElementById('status');
+        if (st) st.textContent = 'Voice recognition is not supported in this browser. Try Microsoft Edge or Chrome.';
+      }
       return;
     }
     if (isSpeaking) return;
-    if (SK.isListening && SK.rec) return;
+    if (SK.listening && SK.rec) return;
 
     var rec = new SpeechRecognition();
     SK.rec = rec;
@@ -316,8 +331,8 @@
     rec.maxAlternatives = 1;
 
     rec.onstart = function () {
-      SK.isListening = true;
-      if (SK.onVoiceState) SK.onVoiceState(true);
+      SK.listening = true;
+      SK.updateMicUI();
     };
 
     rec.onresult = function (e) {
@@ -332,68 +347,80 @@
 
       var raw = (finalChunk || interim).trim();
       if (!raw) return;
-      if (SK.onVoiceHeard) SK.onVoiceHeard(raw);
+
+      var heardEl = document.getElementById('voiceHeard');
+      if (heardEl) heardEl.textContent = raw;
 
       var lower = raw.toLowerCase().replace(/[^a-z\s]/g, '').trim();
       if (!finalChunk) return;
 
       // Voice commands
       if (/^(repeat|say it again|again|word)$/.test(lower)) {
-        if (SK.onVoiceCommand) SK.onVoiceCommand('repeat');
+        var rep = document.getElementById('hearBtn');
+        if (rep) rep.click();
         return;
       }
       if (/^(definition|define|meaning)$/.test(lower)) {
-        if (SK.onVoiceCommand) SK.onVoiceCommand('definition');
+        var defBtn = document.querySelector('[data-clue="definition"]');
+        if (defBtn) defBtn.click();
         return;
       }
       if (/^(origin|etymology|language)$/.test(lower)) {
-        if (SK.onVoiceCommand) SK.onVoiceCommand('origin');
+        var origBtn = document.querySelector('[data-clue="origin"]');
+        if (origBtn) origBtn.click();
         return;
       }
       if (/^(sentence|example|use it in a sentence)$/.test(lower)) {
-        if (SK.onVoiceCommand) SK.onVoiceCommand('sentence');
+        var sentBtn = document.querySelector('[data-clue="sentence"]');
+        if (sentBtn) sentBtn.click();
         return;
       }
       if (/^(clear|erase|start over|reset)$/.test(lower)) {
-        if (SK.onVoiceCommand) SK.onVoiceCommand('clear');
+        var inp = document.getElementById('spellInput');
+        if (inp) { inp.value = ''; inp.focus(); }
         return;
       }
       if (/^(skip|next|next word|pass|i dont know)$/.test(lower)) {
-        if (SK.onVoiceCommand) SK.onVoiceCommand('skip');
+        var skipBtn = document.getElementById('skipBtn');
+        if (skipBtn) skipBtn.click();
         return;
       }
 
       var hasDone = /\b(done|submit|check|finished)\b/.test(lower);
       var withoutDone = lower.replace(/\b(done|submit|check|finished)\b/g, '').trim();
-      var target = SK.currentWord ? SK.currentWord() : '';
-      var spelled = extractSpelledLetters(withoutDone, target);
+      var spelled = SK.parseSpeech(withoutDone);
 
-      if (spelled && SK.onVoiceLetters) {
-        SK.onVoiceLetters(spelled);
+      if (spelled) {
+        var box = document.getElementById('spellInput');
+        if (box) {
+          box.value = (box.value + spelled).toLowerCase();
+        }
       }
 
       clearTimeout(voiceTimer);
+      var submitBtn = document.getElementById('checkBtn');
       if (hasDone) {
-        if (SK.onVoiceCommand) SK.onVoiceCommand('done');
-      } else if (spelled && SK.voice.autoSubmit) {
+        if (submitBtn) submitBtn.click();
+      } else if (spelled && SK.V.autoSubmit) {
         voiceTimer = setTimeout(function () {
-          if (SK.onVoiceCommand) SK.onVoiceCommand('done');
+          if (submitBtn) submitBtn.click();
         }, 1600);
       }
     };
 
     rec.onerror = function (e) {
       if (e.error === 'aborted' || e.error === 'no-speech') return;
-      if (SK.onVoiceStatus) SK.onVoiceStatus('Mic notice: ' + e.error);
+      var st = document.getElementById('status');
+      if (st) st.textContent = 'Mic notice: ' + e.error;
     };
 
     rec.onend = function () {
-      SK.isListening = false;
-      if (SK.onVoiceState) SK.onVoiceState(false);
-      if (!isSpeaking && SK.voice.alwaysOn && SK.view === 'practice') {
+      SK.listening = false;
+      SK.updateMicUI();
+      if (!isSpeaking && SK.V.alwaysOn && SK.view === 'practice') {
         setTimeout(function () {
-          if (!isSpeaking && SK.voice.alwaysOn && SK.view === 'practice' && !SK.isListening) {
-            SK.startListening(true);
+          if (!isSpeaking && SK.V.alwaysOn && SK.view === 'practice' && !SK.listening) {
+            SK.startListen(true);
           }
         }, 250);
       }
@@ -404,13 +431,18 @@
     } catch (err) {}
   };
 
-  SK.stopListening = function () {
+  SK.stopListen = function () {
     clearTimeout(voiceTimer);
     if (SK.rec) {
       try { SK.rec.abort(); } catch (e) {}
       SK.rec = null;
     }
-    SK.isListening = false;
-    if (SK.onVoiceState) SK.onVoiceState(false);
+    SK.listening = false;
+    SK.updateMicUI();
+  };
+
+  SK.toggleListen = function () {
+    if (SK.listening) SK.stopListen();
+    else SK.startListen(false);
   };
 })();
