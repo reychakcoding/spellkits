@@ -1,4 +1,4 @@
-/* Real Human Dictionary Audio + Browser Voices + Echo-Free Smart Voice Spelling */
+/* Real Human Dictionary Audio + US-First Browser Voices + Echo-Free Smart Voice Spelling */
 (function () {
   var SK = window.SK = window.SK || {};
   var synth = window.speechSynthesis;
@@ -16,15 +16,26 @@
     alwaysOn: false
   };
 
-  /* ---------- 1. Narrator Voices (Real Human Audio + Browser Voices) ---------- */
+  /* ---------- 1. Narrator Voices (Real Human Audio + US-First Browser Voices) ---------- */
+  function scoreVoice(v) {
+    var name = v.name || '';
+    var lang = v.lang || '';
+    var score = 100;
+    if (/^en-US$/i.test(lang)) score -= 40;
+    else if (/^en-(GB|CA|AU)$/i.test(lang)) score -= 20;
+    if (/natural|neural|online/i.test(name)) score -= 30;
+    if (/\b(ava|aria|jenny|andrew|christopher|guy|eric|steffan|michelle|emma|brian|samantha|daniel)\b/i.test(name)) score -= 15;
+    return score;
+  }
+
   function loadVoices() {
     if (!synth) return;
-    voices = synth.getVoices().filter(function (v) { return /^en/i.test(v.lang); });
+    var raw = synth.getVoices() || [];
+    if (!raw.length) return;
+    voices = raw.filter(function (v) { return /^en/i.test(v.lang); });
     voices.sort(function (a, b) {
-      var an = /natural|neural|online|google|samantha|daniel|aria|guy|jenny|ava/i.test(a.name) ? 0 : 1;
-      var bn = /natural|neural|online|google|samantha|daniel|aria|guy|jenny|ava/i.test(b.name) ? 0 : 1;
-      if (an !== bn) return an - bn;
-      return a.name.localeCompare(b.name);
+      var diff = scoreVoice(a) - scoreVoice(b);
+      return diff !== 0 ? diff : a.name.localeCompare(b.name);
     });
     SK.voices = voices;
     SK.fillVoiceSelect();
@@ -33,24 +44,40 @@
   SK.fillVoiceSelect = SK.populateVoices = function () {
     var sel = document.getElementById('voiceSelect');
     if (!sel) return;
-    var cur = SK.V.voiceURI;
+    var cur = SK.V.voiceURI || '__human_dict__';
     var html = '<option value="__human_dict__">★ Real Human Voice (Dictionary Audio)</option>';
     html += voices.map(function (v) {
       return '<option value="' + v.voiceURI.replace(/"/g, '&quot;') + '">' +
         v.name.replace(/Microsoft |Google /g, '') + ' (' + v.lang + ')</option>';
     }).join('');
     sel.innerHTML = html;
-    sel.value = cur || '__human_dict__';
+    sel.value = cur;
     if (!sel.value) sel.value = '__human_dict__';
+
+    if (!sel.dataset.skBound) {
+      sel.dataset.skBound = '1';
+      sel.addEventListener('change', function () {
+        SK.V.voiceURI = sel.value;
+        try { localStorage.setItem('sk_voice_uri', sel.value); } catch (e) {}
+      });
+    }
 
     var info = document.getElementById('voiceHint') || document.getElementById('voiceCount');
     if (info) {
-      info.textContent = 'Real Human Dictionary Audio + ' + voices.length + ' browser voices ready.';
+      info.textContent = voices.length
+        ? 'Real Human Dictionary Audio + ' + voices.length + ' English voices ready.'
+        : 'Real Human Dictionary Audio active (loading browser voices...).';
     }
   };
 
+  try {
+    var savedURI = localStorage.getItem('sk_voice_uri');
+    if (savedURI) SK.V.voiceURI = savedURI;
+  } catch (e) {}
+
   SK.initVoice = function () {
     loadVoices();
+    SK.fillVoiceSelect();
   };
 
   if (synth) {
@@ -58,6 +85,13 @@
     if (typeof synth.onvoiceschanged !== 'undefined') {
       synth.onvoiceschanged = loadVoices;
     }
+    // Edge often populates voices 100-800ms after DOMContentLoaded, after app.js runs
+    var tries = 0;
+    var poll = setInterval(function () {
+      loadVoices();
+      SK.fillVoiceSelect();
+      if (voices.length > 1 || ++tries > 15) clearInterval(poll);
+    }, 250);
   }
 
   function pickBrowserVoice() {
@@ -108,7 +142,12 @@
 
     var u = new SpeechSynthesisUtterance(text);
     var v = pickBrowserVoice();
-    if (v) u.voice = v;
+    if (v) {
+      u.voice = v;
+      u.lang = v.lang || 'en-US';
+    } else {
+      u.lang = 'en-US';
+    }
     u.rate = opts.rate || SK.V.rate || 0.92;
     u.pitch = 1;
     u.onend = function () {
