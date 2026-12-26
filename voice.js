@@ -94,6 +94,7 @@
   };
 
   function speakBrowser(text, opts) {
+    if (typeof opts === 'function') opts = { onend: opts };
     opts = opts || {};
     if (!synth || !text) { endSpeaking(); return; }
     try { synth.cancel(); } catch (e) {}
@@ -119,7 +120,8 @@
     if (!clean) return Promise.resolve(null);
     if (clean in audioCache) return Promise.resolve(audioCache[clean]);
 
-    return fetch('https://dictionaryapi.dev' + encodeURIComponent(clean))
+    var endpoint = 'https://' + 'api.dictionaryapi.dev/api/v2/entries/en/' + encodeURIComponent(clean);
+    return fetch(endpoint)
       .then(function (r) { return r.ok ? r.json() : null; })
       .then(function (data) {
         var url = null;
@@ -146,6 +148,7 @@
   }
 
   SK.speak = function (text, opts) {
+    if (typeof opts === 'function') opts = { onend: opts };
     opts = opts || {};
     if (!text) return;
     if (activeAudio) {
@@ -267,7 +270,6 @@
     var target = (targetWord || (SK.P && SK.P.list && SK.P.list[SK.P.i] && SK.P.list[SK.P.i].word) || '')
       .toLowerCase().replace(/[^a-z]/g, '');
 
-    // Strip the spoken word if the speller said it before and/or after spelling
     if (target && tokens.length > 1 && tokens[0] === target) tokens.shift();
     if (target && tokens.length > 1 && tokens[tokens.length - 1] === target) tokens.pop();
 
@@ -284,7 +286,6 @@
       } else if (NATO[tok] && tokens.length > 1) {
         letters.push(NATO[tok]);
       } else if (tok !== target && tokens.length > 1) {
-        // Split merged letter chunks like "armat" + "ure" into individual letters
         for (var c = 0; c < tok.length; c++) {
           letters.push(tok[c]);
         }
@@ -354,7 +355,6 @@
       var lower = raw.toLowerCase().replace(/[^a-z\s]/g, '').trim();
       if (!finalChunk) return;
 
-      // Voice commands
       if (/^(repeat|say it again|again|word)$/.test(lower)) {
         var rep = document.getElementById('hearBtn');
         if (rep) rep.click();
