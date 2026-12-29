@@ -74,10 +74,10 @@
     if (hint && label) hint.textContent = label;
   }
 
-  // Phonetic spelling hints for words that Microsoft's neural lexicon mispronounces in French/foreign accents
+  // Phonetic hints so Edge's neural lexicon keeps natural American stress without over-stressing -tion
   var TTS_PHONETIC_FIXES = {
-    alimentation: 'al-uh-men-tay-shun',
-    alimentary: 'al-uh-men-tuh-ree',
+    alimentation: 'alimen-tation',
+    alimentary: 'alimen-tary',
     liaison: 'lee-ay-zon',
     reconnaissance: 'rih-kon-uh-suhns',
     bouillon: 'bool-yon',
@@ -94,17 +94,26 @@
     var w = String(word || '').trim();
     var key = w.toLowerCase().replace(/[^a-z]/g, '');
     if (TTS_PHONETIC_FIXES[key]) return TTS_PHONETIC_FIXES[key];
-    // Prevent Edge from pronouncing English "-entation" / "-ation" words with French "-acion"
     if (/^[a-z]{5,}ation$/i.test(w)) {
-      return w.replace(/ation$/i, 'ay-shun');
+      return w.replace(/ation$/i, 'tation');
     }
     return w;
   }
 
   var speakTimer = null;
+  var watchdogTimer = null;
+  var keepAliveTimer = null;
   var activeAudio = null;
   var speakGen = 0;
   var audioUrlCache = {};
+  var activeUtterances = []; // Prevents Chromium GC from killing utterances mid-speech
+
+  function clearSpeechTimers() {
+    clearTimeout(speakTimer);
+    clearTimeout(watchdogTimer);
+    clearInterval(keepAliveTimer);
+    activeUtterances = [];
+  }
 
   function setSpeaking(on) {
     var b = $('#speakBtn');
@@ -112,6 +121,7 @@
   }
 
   function unmuteMicSoon(onDone) {
+    clearSpeechTimers();
     setSpeaking(false);
     setTimeout(function () {
       V.muted = false;
@@ -122,7 +132,7 @@
 
   SK.stopSpeech = function () {
     speakGen++;
-    clearTimeout(speakTimer);
+    clearSpeechTimers();
     if (activeAudio) {
       try { activeAudio.pause(); activeAudio.src = ''; } catch (e) {}
       activeAudio = null;
@@ -142,7 +152,12 @@
     if (clean in audioUrlCache) return Promise.resolve(audioUrlCache[clean]);
     var host = ['api', 'dictionaryapi', 'dev'].join('.');
     var path = ['', 'api', 'v2', 'entries', 'en', encodeURIComponent(clean)].join('/');
-    return fetch('https://' + host + path)
+
+    var timeoutPromise = new Promise(function (resolve) {
+      setTimeout(function () { resolve(null); }, 3500);
+    });
+
+    var fetchPromise = fetch('https://' + host + path)
       .then(function (r) { return r.ok ? r.json() : null; })
       .then(function (data) {
         var url = null;
@@ -166,6 +181,8 @@
         audioUrlCache[clean] = null;
         return null;
       });
+
+    return Promise.race([fetchPromise, timeoutPromise]);
   }
 
   function runTTS(parts, onDone, rateOverride, retryCount, gen) {
@@ -192,8 +209,39 @@
       return trimmed;
     });
 
+    try {
+      if (speechSynthesis.paused) speechSynthesis.resume();
+    } catch (e) {}
+
+    var totalChars = spokenParts.join(' ').length;
+    var maxExpectedMs = Math.max(4000, Math.min(25000, totalChars * 95));
+
+    // Watchdog: recovers cleanly if Chromium's TTS engine hangs without firing onend
+    clearTimeout(watchdogTimer);
+    watchdogTimer = setTimeout(function () {
+      if (gen === speakGen) {
+        try { speechSynthesis.cancel(); } catch (e) {}
+        unmuteMicSoon(onDone);
+      }
+    }, maxExpectedMs);
+
+    // Keep-alive: prevents Chromium from cutting off long definitions/sentences at ~15s
+    clearInterval(keepAliveTimer);
+    keepAliveTimer = setInterval(function () {
+      if (gen !== speakGen || !speechSynthesis.speaking) {
+        clearInterval(keepAliveTimer);
+        return;
+      }
+      try {
+        speechSynthesis.pause();
+        speechSynthesis.resume();
+      } catch (e) {}
+    }, 10000);
+
+    activeUtterances = [];
     spokenParts.forEach(function (text, i) {
       var u = new SpeechSynthesisUtterance(text);
+      activeUtterances.push(u);
       if (v) { u.voice = v; u.lang = v.lang || 'en-US'; } else u.lang = 'en-US';
       u.rate = baseRate;
       u.pitch = 1.0;
@@ -212,6 +260,7 @@
     list = list.filter(Boolean);
     var gen = ++speakGen;
 
+    clearSpeechTimers();
     if (V.on && !V.skipMode) {
       V.muted = true;
       SK.renderVoice();
@@ -223,7 +272,6 @@
     if (hasTTS) {
       try { speechSynthesis.cancel(); } catch (e) {}
     }
-    clearTimeout(speakTimer);
 
     speakTimer = setTimeout(function () {
       if (gen !== speakGen) return;
@@ -255,6 +303,16 @@
         var audio = new Audio(url);
         activeAudio = audio;
         audio.playbackRate = Math.min(1.25, Math.max(0.75, baseRate / 0.92));
+
+        clearTimeout(watchdogTimer);
+        watchdogTimer = setTimeout(function () {
+          if (gen === speakGen) {
+            try { audio.pause(); } catch (e) {}
+            activeAudio = null;
+            runTTS(list, onDone, rateOverride, 0, gen);
+          }
+        }, 5000);
+
         audio.onplaying = function () {
           if (gen === speakGen) setVoiceStatus('Pronouncer: Real Human Dictionary Audio');
         };
@@ -274,7 +332,7 @@
           runTTS(list, onDone, rateOverride, 0, gen);
         });
       });
-    }, 60);
+    }, 80);
   };
 
   SK.fullParts = function (w) {
@@ -524,6 +582,7 @@
     skipMode: false,
     userStopped: false,
     netRetries: 0,
+    restartCount: 0,
     ignoreBefore: 0,
     lastResultCount: 0,
     savedChunks: [],
@@ -559,6 +618,7 @@
     r.onresult = function (e) {
       if (V.rec !== r) return;
       V.netRetries = 0;
+      V.restartCount = 0;
       V.lastResultCount = e.results.length;
 
       if (V.muted) {
@@ -650,21 +710,28 @@
 
     r.onend = function () {
       if (V.rec !== r) return;
-      if (V.on && !V.userStopped && !V.err && SK.P && SK.view === 'practice') {
+      if (V.on && !V.userStopped && !V.err && SK.P && SK.view === 'practice' && V.restartCount < 20) {
+        V.restartCount++;
         if (V.heard) V.savedChunks = [V.heard];
         V.ignoreBefore = 0;
         V.lastResultCount = 0;
-        var nextRec = new SR();
-        nextRec.lang = 'en-US';
-        nextRec.interimResults = true;
-        nextRec.maxAlternatives = 5;
-        nextRec.continuous = true;
-        V.rec = nextRec;
-        bindRecognitionEvents(nextRec);
-        try {
-          nextRec.start();
-          return;
-        } catch (err) {}
+        var delay = Math.min(800, V.restartCount * 120);
+        setTimeout(function () {
+          if (!V.on || V.userStopped || V.err || !SK.P || SK.view !== 'practice') return;
+          var nextRec = new SR();
+          nextRec.lang = 'en-US';
+          nextRec.interimResults = true;
+          nextRec.maxAlternatives = 5;
+          nextRec.continuous = true;
+          V.rec = nextRec;
+          bindRecognitionEvents(nextRec);
+          try {
+            nextRec.start();
+          } catch (err) {
+            finishVoice();
+          }
+        }, delay);
+        return;
       }
       finishVoice();
     };
@@ -678,6 +745,7 @@
     if (V.on && V.rec) {
       V.muted = false;
       V.skipMode = false;
+      V.restartCount = 0;
       V.wordIndex = P.i;
       SK.renderVoice();
       return;
@@ -686,7 +754,7 @@
     var r = new SR();
     r.lang = 'en-US'; r.interimResults = true; r.maxAlternatives = 5; r.continuous = true;
     V = {
-      rec: r, on: true, muted: false, skipMode: false, userStopped: false, netRetries: 0,
+      rec: r, on: true, muted: false, skipMode: false, userStopped: false, netRetries: 0, restartCount: 0,
       ignoreBefore: 0, lastResultCount: 0,
       savedChunks: [], finals: '', interim: '', heard: '', note: '', err: '',
       wordIndex: P.i, settle: null
