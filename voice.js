@@ -11,7 +11,6 @@
   var isUS = function (v) { return /^en[-_]US/i.test(v.lang); };
   var NOVELTY = /\b(albert|bad news|bahh|bells|boing|bubbles|cellos|good news|jester|organ|superstar|trinoids|whisper|wobble|zarvox|junior|ralph|fred|kathy|grandma|grandpa|rocko|shelley|eddy|flo|reed|sandy)\b/i;
 
-  // Male US baritone voices closest to Dr. Jacques Bailly (Scripps Official Pronouncer)
   var BAILLY_VOICES = [
     /\bchristopher\b.*natural/i,
     /\bandrew\b.*natural/i,
@@ -50,14 +49,19 @@
     return us[0] || voices().find(function (v) { return /^en/i.test(v.lang) && !NOVELTY.test(v.name); }) || null;
   }
 
+  function getSavedURI() {
+    if (SK.prefs && SK.prefs.voiceURI) return SK.prefs.voiceURI;
+    try { return localStorage.getItem('sk_voice_uri') || '__bailly__'; } catch (e) { return '__bailly__'; }
+  }
+
   function pickVoice() {
     var vs = voices();
-    var uri = SK.prefs && SK.prefs.voiceURI;
-    if (!uri || uri === '__bailly__' || uri === '__human_dict__') {
-      return pickBaillyVoice();
+    var uri = getSavedURI();
+    if (uri && uri !== '__bailly__' && uri !== '__human_dict__') {
+      var match = vs.find(function (v) { return v.voiceURI === uri; });
+      if (match) return match;
     }
-    var match = vs.find(function (v) { return v.voiceURI === uri; });
-    return match || pickBaillyVoice();
+    return pickBaillyVoice();
   }
 
   var speakTimer = null;
@@ -101,6 +105,8 @@
     if (clean in audioCache) return Promise.resolve(audioCache[clean]);
 
     var dictEndpoint = 'https://' + 'api.dictionaryapi.dev/api/v2/entries/en/' + encodeURIComponent(clean);
+    var wikiEndpoint = 'https://' + 'en.wiktionary.org/api/rest_v1/page/media-list/' + encodeURIComponent(clean);
+
     return fetch(dictEndpoint)
       .then(function (r) { return r.ok ? r.json() : null; })
       .then(function (data) {
@@ -118,8 +124,24 @@
             }
           }
         }
-        audioCache[clean] = url;
-        return url;
+        if (url) { audioCache[clean] = url; return url; }
+
+        return fetch(wikiEndpoint)
+          .then(function (r2) { return r2.ok ? r2.json() : null; })
+          .then(function (mdata) {
+            var items = (mdata && mdata.items) || [];
+            for (var m = 0; m < items.length; m++) {
+              var title = items[m].title || '';
+              var src = (items[m].srcset && items[m].srcset[0] && items[m].srcset[0].src) || '';
+              if (/en-us-.*\.(ogg|mp3|wav)$/i.test(title) && src) {
+                url = src.indexOf('//') === 0 ? 'https:' + src : src;
+                break;
+              }
+            }
+            audioCache[clean] = url;
+            return url;
+          })
+          .catch(function () { audioCache[clean] = null; return null; });
       })
       .catch(function () {
         audioCache[clean] = null;
@@ -127,19 +149,23 @@
       });
   }
 
-  function speakWithTTS(parts, onDone, rateOverride) {
+  function speakWithTTS(parts, onDone, rateOverride, retryCount) {
     if (!hasTTS) { unmuteMicSoon(onDone); return; }
     var v = pickVoice();
-    var uri = SK.prefs && SK.prefs.voiceURI;
+    if (!v && (retryCount || 0) < 3) {
+      setTimeout(function () { speakWithTTS(parts, onDone, rateOverride, (retryCount || 0) + 1); }, 200);
+      return;
+    }
+
+    var uri = getSavedURI();
     var isBaillyMode = !uri || uri === '__bailly__';
     var baseRate = rateOverride || (SK.prefs && SK.prefs.rate) || 0.92;
 
     parts.forEach(function (text, i) {
       var u = new SpeechSynthesisUtterance(text);
       if (v) { u.voice = v; u.lang = v.lang; } else u.lang = 'en-US';
-      // Jacques Bailly cadence: calm, measured baritone delivery
-      u.rate = isBaillyMode ? Math.max(0.75, baseRate * 0.93) : baseRate;
-      u.pitch = isBaillyMode ? 0.90 : 1.0;
+      u.rate = isBaillyMode ? Math.max(0.76, baseRate * 0.92) : baseRate;
+      u.pitch = isBaillyMode ? 0.88 : 1.0;
       if (i === parts.length - 1) {
         u.onend = u.onerror = function () {
           unmuteMicSoon(onDone);
@@ -173,18 +199,18 @@
         return;
       }
 
-      var uri = SK.prefs && SK.prefs.voiceURI;
+      var uri = getSavedURI();
       var useHuman = uri === '__human_dict__' && list.length === 1 && /^[a-zA-Z'-]+$/.test(list[0].trim());
 
       if (!useHuman) {
-        speakWithTTS(list, onDone, rateOverride);
+        speakWithTTS(list, onDone, rateOverride, 0);
         return;
       }
 
       setSpeaking(true);
       fetchHumanAudioUrl(list[0]).then(function (url) {
         if (!url) {
-          speakWithTTS(list, onDone, rateOverride);
+          speakWithTTS(list, onDone, rateOverride, 0);
           return;
         }
         var audio = new Audio(url);
@@ -197,11 +223,11 @@
         };
         audio.onerror = function () {
           activeAudio = null;
-          speakWithTTS(list, onDone, rateOverride);
+          speakWithTTS(list, onDone, rateOverride, 0);
         };
         audio.play().catch(function () {
           activeAudio = null;
-          speakWithTTS(list, onDone, rateOverride);
+          speakWithTTS(list, onDone, rateOverride, 0);
         });
       });
     }, 60);
@@ -244,7 +270,15 @@
       optGroup('American English (US)', usList) +
       optGroup('Other English Accents', otherList);
 
-    var cur = SK.prefs && SK.prefs.voiceURI;
+    if (!sel.dataset.skBound) {
+      sel.dataset.skBound = '1';
+      sel.addEventListener('change', function () {
+        if (SK.prefs) SK.prefs.voiceURI = sel.value;
+        try { localStorage.setItem('sk_voice_uri', sel.value); } catch (e) {}
+      });
+    }
+
+    var cur = getSavedURI();
     if (!cur || cur === '__bailly__') {
       sel.value = '__bailly__';
     } else if (cur === '__human_dict__') {
@@ -261,12 +295,19 @@
     if (hint) {
       hint.textContent = bailly
         ? 'Scripps Pronouncer using ' + bailly.name.replace(/^Microsoft\s+/i, '').replace(/\s+Online.*$/i, '') + ' (+ ' + available.length + ' voices).'
-        : 'Scripps Pronouncer + ' + available.length + ' voices ready.';
+        : 'Loading Edge neural voices...';
     }
   };
-  if (hasTTS) speechSynthesis.addEventListener('voiceschanged', SK.fillVoiceSelect);
+  if (hasTTS) {
+    speechSynthesis.addEventListener('voiceschanged', SK.fillVoiceSelect);
+    var vTries = 0;
+    var vPoll = setInterval(function () {
+      if (voices().length) SK.fillVoiceSelect();
+      if (voices().length > 1 || ++vTries > 15) clearInterval(vPoll);
+    }, 200);
+  }
 
-  /* ---------- Spoken Letters Parser (Strict Single-Letter & Phonetic Matching) ---------- */
+  /* ---------- Spoken Letters Parser (Single Letters + ALL-CAPS Letter Runs + Phonetics) ---------- */
   var LETTER_WORDS = {
     a: ['ay', 'eh', 'hey', 'alpha'],
     b: ['bee', 'be', 'bravo'],
@@ -352,7 +393,6 @@
       ? SK.foldMarks(SK.P.list[SK.P.i].word).toLowerCase().replace(/[^a-z]/g, '')
       : '';
 
-    // Strip the spoken target word only when it frames actual spelled letters
     if (target && toks.length > 1 && SK.foldMarks(toks[0]).toLowerCase() === target) toks.shift();
     if (target && toks.length > 1 && SK.foldMarks(toks[toks.length - 1]).toLowerCase() === target) toks.pop();
 
@@ -378,8 +418,8 @@
       if (t in SPOKEN_SYMBOL) { out += SPOKEN_SYMBOL[t]; kept++; singleLetters++; times = 1; continue; }
       if (SPOKEN_FILLER.has(t)) continue;
 
-      // Only accept uppercase acronyms (e.g. "AT", "IO", "ER") when Edge capitalizes spelled pairs
-      if (raw.length >= 2 && raw.length <= 3 && /^\p{L}+$/u.test(raw) && raw === raw.toUpperCase() && raw !== raw.toLowerCase()) {
+      // Edge capitalizes spelled-out letter sequences in ALL CAPS (e.g., "ALCHEM", "ARMAT", "AT")
+      if (raw.length >= 2 && /^\p{L}+$/u.test(raw) && raw === raw.toUpperCase() && raw !== raw.toLowerCase()) {
         out += raw.toLowerCase(); kept += raw.length; times = 1; continue;
       }
 
@@ -443,6 +483,7 @@
     userStopped: false,
     netRetries: 0,
     ignoreBefore: 0,
+    lastResultCount: 0,
     savedChunks: [],
     finals: '',
     interim: '',
@@ -476,6 +517,7 @@
     r.onresult = function (e) {
       if (V.rec !== r) return;
       V.netRetries = 0;
+      V.lastResultCount = e.results.length;
 
       if (V.muted) {
         V.ignoreBefore = e.results.length;
@@ -569,6 +611,7 @@
       if (V.on && !V.userStopped && !V.err && SK.P && SK.view === 'practice') {
         if (V.heard) V.savedChunks = [V.heard];
         V.ignoreBefore = 0;
+        V.lastResultCount = 0;
         var nextRec = new SR();
         nextRec.lang = 'en-US';
         nextRec.interimResults = true;
@@ -601,7 +644,8 @@
     var r = new SR();
     r.lang = 'en-US'; r.interimResults = true; r.maxAlternatives = 5; r.continuous = true;
     V = {
-      rec: r, on: true, muted: false, skipMode: false, userStopped: false, netRetries: 0, ignoreBefore: 0,
+      rec: r, on: true, muted: false, skipMode: false, userStopped: false, netRetries: 0,
+      ignoreBefore: 0, lastResultCount: 0,
       savedChunks: [], finals: '', interim: '', heard: '', note: '', err: '',
       wordIndex: P.i, settle: null
     };
@@ -618,6 +662,7 @@
   SK.voiceListenForSkip = function () {
     var P = SK.P;
     if (!SK.hasSR || !P || SK.view !== 'practice' || P.stage !== 'checked') return;
+    V.ignoreBefore = V.lastResultCount;
     flushTranscript();
     V.skipMode = true;
     V.muted = false;
@@ -629,6 +674,7 @@
     var det = detectCommand(V.heard);
     var letters = parseSpelled(det.clean).text, inp = $('#answer');
     if (letters && inp) { inp.value = letters; SK.P.voice = true; }
+    V.ignoreBefore = V.lastResultCount;
     flushTranscript();
     if (letters) SK.submitAnswer();
     else SK.voiceAbort();
@@ -671,6 +717,8 @@
   };
 
   SK.voiceResetForWord = function () {
+    // Advance ignoreBefore past any previous word's speech results so old words never bleed over
+    V.ignoreBefore = V.lastResultCount;
     flushTranscript();
     V.note = '';
     V.err = '';
