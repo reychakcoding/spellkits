@@ -4,27 +4,29 @@
   var $ = SK.$;
   var esc = SK.esc;
 
-  /* ---------- Text-to-Speech: Studio US Dictionary Audio + Scripps US Pronouncer ---------- */
+  /* ---------- Text-to-Speech: Studio US Audio + Scripps US Pronouncer ---------- */
   var hasTTS = 'speechSynthesis' in window && typeof SpeechSynthesisUtterance !== 'undefined';
   function voices() { return hasTTS ? speechSynthesis.getVoices() : []; }
 
   var isUS = function (v) { return /^en[-_]US/i.test(v.lang); };
   var NOVELTY = /\b(albert|bad news|bahh|bells|boing|bubbles|cellos|good news|jester|organ|superstar|trinoids|whisper|wobble|zarvox|junior|ralph|fred|kathy|grandma|grandpa|rocko|shelley|eddy|flo|reed|sandy)\b/i;
 
+  // Deep American male neural voices (Dr. Jacques Bailly style)
   var BAILLY_VOICES = [
     /\bchristopher\b.*natural/i,
     /\beric\b.*natural/i,
     /\bsteffan\b.*natural/i,
     /\bdavis\b.*natural/i,
+    /\bandrew\b.*natural/i,
+    /\bbrian\b.*natural/i,
     /\bguy\b.*natural/i,
     /\bjason\b.*natural/i,
     /\btony\b.*natural/i,
-    /\b(andrew|brian|christopher|eric|steffan|davis|guy|jason|tony)\b.*natural/i,
     /google us english/i
   ];
 
   var PREFERRED = [
-    /\b(christopher|eric|steffan|davis|aria|jenny|guy|michelle|andrew|brian)\b.*natural/i,
+    /\b(christopher|eric|steffan|davis|andrew|brian|aria|jenny|guy|michelle)\b.*natural/i,
     /google us english/i,
     /natural/i,
     /\b(samantha|allison|alex|zoe|nicky|daniel|sonia|ryan|libby)\b/i,
@@ -33,7 +35,7 @@
 
   function voiceScore(v) {
     if (NOVELTY.test(v.name)) return 99;
-    var penalty = /multilingual/i.test(v.name) ? 10 : 0;
+    var penalty = /multilingual/i.test(v.name) ? 4 : 0;
     for (var i = 0; i < PREFERRED.length; i++) if (PREFERRED[i].test(v.name)) return i + penalty;
     return PREFERRED.length + penalty + (v.localService ? 0 : 1);
   }
@@ -76,6 +78,7 @@
   var speakTimer = null;
   var activeAudio = null;
   var speakGen = 0;
+  var wikiCache = {};
 
   function setSpeaking(on) {
     var b = $('#speakBtn');
@@ -109,63 +112,89 @@
     document.querySelectorAll('audio, video').forEach(function (m) { try { m.pause(); } catch (e) {} });
   };
 
-  function buildStudioUrls(clean) {
-    var gHost = ['ssl', 'gstatic', 'com'].join('.');
-    var p2020 = ['', 'dictionary', 'static', 'sounds', '20200429', clean + '--_us_1.mp3'].join('/');
-    var pOxf = ['', 'dictionary', 'static', 'sounds', 'oxford', clean + '--_us_1.mp3'].join('/');
-    var dHost = ['api', 'dictionaryapi', 'dev'].join('.');
-    var pDict = ['', 'media', 'pronunciations', 'en', clean + '-us.mp3'].join('/');
-    return [
-      'https://' + gHost + p2020,
-      'https://' + gHost + pOxf,
-      'https://' + dHost + pDict
-    ];
+  function lookupWiktionaryUS(clean) {
+    if (clean in wikiCache) return Promise.resolve(wikiCache[clean]);
+    var host = ['en', 'wiktionary', 'org'].join('.');
+    var path = ['', 'api', 'rest_v1', 'page', 'media-list', encodeURIComponent(clean)].join('/');
+    return fetch('https://' + host + path)
+      .then(function (r) { return r.ok ? r.json() : null; })
+      .then(function (data) {
+        var items = (data && data.items) || [];
+        var found = null;
+        for (var i = 0; i < items.length; i++) {
+          var title = items[i].title || '';
+          var src = (items[i].srcset && items[i].srcset[0] && items[i].srcset[0].src) || '';
+          if (/en-us-.*\.(ogg|mp3|wav)$/i.test(title) && src) {
+            found = src.indexOf('//') === 0 ? 'https:' + src : src;
+            break;
+          }
+        }
+        wikiCache[clean] = found;
+        return found;
+      })
+      .catch(function () {
+        wikiCache[clean] = null;
+        return null;
+      });
   }
 
   function playStudioAudioChain(word, gen, baseRate, onDone, onAllFail) {
     var clean = String(word || '').trim().toLowerCase().replace(/[^a-z'-]/g, '');
     if (!clean) { onAllFail(); return; }
 
-    var urls = buildStudioUrls(clean);
+    var gHost = ['ssl', 'gstatic', 'com'].join('.');
+    var directUrls = [
+      'https://' + gHost + '/dictionary/static/sounds/20200429/' + encodeURIComponent(clean) + '--_us_1.mp3',
+      'https://' + gHost + '/dictionary/static/sounds/oxford/' + encodeURIComponent(clean) + '--_us_1.mp3'
+    ];
 
-    function tryIndex(idx) {
+    function playSingleUrl(url, onFailUrl) {
       if (gen !== speakGen) return;
-      if (idx >= urls.length) {
-        onAllFail();
-        return;
-      }
-      var audio = new Audio(urls[idx]);
+      var audio = new Audio(url);
       activeAudio = audio;
       audio.playbackRate = Math.min(1.25, Math.max(0.75, baseRate / 0.92));
 
-      var advanced = false;
-      function next() {
-        if (advanced || gen !== speakGen) return;
-        advanced = true;
+      var settled = false;
+      function fail() {
+        if (settled || gen !== speakGen) return;
+        settled = true;
         activeAudio = null;
-        tryIndex(idx + 1);
+        onFailUrl();
       }
 
       audio.onplaying = function () {
-        if (gen === speakGen) setVoiceStatus('Pronouncer: Studio US Dictionary Audio');
+        if (gen === speakGen) setVoiceStatus('Pronouncer: Studio US Recording');
       };
       audio.onended = function () {
-        if (gen !== speakGen) return;
+        if (settled || gen !== speakGen) return;
+        settled = true;
         activeAudio = null;
         unmuteMicSoon(onDone);
       };
-      audio.onerror = next;
-      audio.play().catch(next);
+      audio.onerror = fail;
+      audio.play().catch(fail);
     }
 
-    tryIndex(0);
+    playSingleUrl(directUrls[0], function () {
+      playSingleUrl(directUrls[1], function () {
+        lookupWiktionaryUS(clean).then(function (wikiUrl) {
+          if (gen !== speakGen) return;
+          if (!wikiUrl) {
+            onAllFail();
+            return;
+          }
+          playSingleUrl(wikiUrl, onAllFail);
+        });
+      });
+    });
   }
 
   function speakWithTTS(parts, onDone, rateOverride, retryCount, gen) {
     if (gen !== speakGen) return;
     if (!hasTTS) { unmuteMicSoon(onDone); return; }
     var v = pickVoice();
-    if (!v && (retryCount || 0) < 3) {
+    // Wait up to 800ms if Edge is still loading its online neural voices
+    if ((!v || !/natural/i.test(v.name)) && (retryCount || 0) < 4) {
       setTimeout(function () { speakWithTTS(parts, onDone, rateOverride, (retryCount || 0) + 1, gen); }, 200);
       return;
     }
@@ -176,15 +205,25 @@
 
     if (v) {
       var cleanV = v.name.replace(/^Microsoft\s+/i, '').replace(/\s+Online.*$/i, '');
-      setVoiceStatus('Pronouncer: ' + cleanV + ' (Fallback)');
+      setVoiceStatus('Pronouncer: ' + cleanV + ' (US English)');
     }
 
-    parts.forEach(function (text, i) {
+    // Wrap single standalone words in an English carrier phrase so Edge's neural TTS
+    // NEVER switches to French/Spanish on words like "alimentation" or "liaison"!
+    var spokenParts = parts.map(function (text) {
+      var trimmed = String(text || '').trim();
+      if (/^[a-zA-Z'-]+$/.test(trimmed)) {
+        return 'Your word is: ' + trimmed + '.';
+      }
+      return trimmed;
+    });
+
+    spokenParts.forEach(function (text, i) {
       var u = new SpeechSynthesisUtterance(text);
       if (v) { u.voice = v; u.lang = 'en-US'; } else u.lang = 'en-US';
-      u.rate = isBaillyMode ? Math.max(0.80, baseRate * 0.94) : baseRate;
+      u.rate = isBaillyMode ? Math.max(0.82, baseRate * 0.94) : baseRate;
       u.pitch = 1.0;
-      if (i === parts.length - 1) {
+      if (i === spokenParts.length - 1) {
         u.onend = u.onerror = function () {
           if (gen === speakGen) unmuteMicSoon(onDone);
         };
@@ -268,7 +307,7 @@
     }
 
     sel.innerHTML =
-      '<option value="__bailly__">★ Scripps Pronouncer (Studio US + Neural)</option>' +
+      '<option value="__bailly__">★ Scripps Pronouncer (Dr. Bailly + Studio US)</option>' +
       optGroup('American English (US)', usList) +
       optGroup('Other English Accents', otherList);
 
@@ -296,7 +335,7 @@
     var bailly = pickBaillyVoice();
     setVoiceStatus(
       bailly
-        ? 'Ready: Studio US Audio + ' + bailly.name.replace(/^Microsoft\s+/i, '').replace(/\s+Online.*$/i, '')
+        ? 'Ready: Studio US + ' + bailly.name.replace(/^Microsoft\s+/i, '').replace(/\s+Online.*$/i, '')
         : 'Ready: Studio US Audio'
     );
   };
