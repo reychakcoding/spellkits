@@ -516,3 +516,27 @@ window.SK_LIBRARY = [
     ]
   }
 ];
+/* Auto-split large WOTC kits into 50-word study sets */
+(function () {
+  var CHUNK = 50;
+  var out = [];
+  (window.SK_LIBRARY || []).forEach(function (kit) {
+    var words = kit.words || [];
+    if (words.length <= CHUNK) {
+      out.push(kit);
+      return;
+    }
+    var baseName = kit.name.replace(/\s*\(Part\s*\d+\)\s*$/i, '').trim();
+    for (var i = 0, part = 1; i < words.length; i += CHUNK, part++) {
+      var slice = words.slice(i, i + CHUNK);
+      out.push({
+        id: kit.id + '-s' + part,
+        tier: kit.tier,
+        name: baseName + ' (' + (i + 1) + '-' + (i + slice.length) + ')',
+        range: slice[0] + ' - ' + slice[slice.length - 1],
+        words: slice
+      });
+    }
+  });
+  window.SK_LIBRARY = out;
+})();
