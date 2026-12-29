@@ -19,11 +19,12 @@
     /\bguy\b.*natural/i,
     /\bjason\b.*natural/i,
     /\btony\b.*natural/i,
-    /\b(christopher|eric|steffan|davis|guy|jason|tony|david|mark)\b/i
+    /\b(andrew|brian|christopher|eric|steffan|davis|guy|jason|tony)\b.*natural/i,
+    /google us english/i
   ];
 
   var PREFERRED = [
-    /\b(christopher|eric|steffan|davis|aria|jenny|guy|michelle)\b.*natural/i,
+    /\b(christopher|eric|steffan|davis|aria|jenny|guy|michelle|andrew|brian)\b.*natural/i,
     /google us english/i,
     /natural/i,
     /\b(samantha|allison|alex|zoe|nicky|daniel|sonia|ryan|libby)\b/i,
@@ -32,7 +33,7 @@
 
   function voiceScore(v) {
     if (NOVELTY.test(v.name)) return 99;
-    var penalty = /multilingual/i.test(v.name) ? 30 : 0;
+    var penalty = /multilingual/i.test(v.name) ? 10 : 0;
     for (var i = 0; i < PREFERRED.length; i++) if (PREFERRED[i].test(v.name)) return i + penalty;
     return PREFERRED.length + penalty + (v.localService ? 0 : 1);
   }
@@ -44,21 +45,16 @@
   function pickBaillyVoice() {
     var us = usVoices();
     for (var i = 0; i < BAILLY_VOICES.length; i++) {
-      var match = us.find(function (v) {
-        return !/multilingual/i.test(v.name) && BAILLY_VOICES[i].test(v.name);
-      });
+      var match = us.find(function (v) { return BAILLY_VOICES[i].test(v.name); });
       if (match) return match;
     }
-    var nonMultiUS = us.find(function (v) { return !/multilingual/i.test(v.name) && /natural/i.test(v.name); });
-    if (nonMultiUS) return nonMultiUS;
-    var anyUS = us.find(function (v) { return !/multilingual/i.test(v.name); });
-    return anyUS || us[0] || voices().find(function (v) { return /^en/i.test(v.lang) && !NOVELTY.test(v.name); }) || null;
+    return us[0] || voices().find(function (v) { return /^en/i.test(v.lang) && !NOVELTY.test(v.name); }) || null;
   }
 
   function getSavedURI() {
     var sel = $('#voiceSel');
     if (sel && sel.value) return sel.value;
-    if (SK.prefs && SK.prefs.voiceURI && !/multilingual/i.test(SK.prefs.voiceURI)) return SK.prefs.voiceURI;
+    if (SK.prefs && SK.prefs.voiceURI) return SK.prefs.voiceURI;
     try { return localStorage.getItem('sk_voice_uri') || '__bailly__'; } catch (e) { return '__bailly__'; }
   }
 
@@ -113,15 +109,24 @@
     document.querySelectorAll('audio, video').forEach(function (m) { try { m.pause(); } catch (e) {} });
   };
 
+  function buildStudioUrls(clean) {
+    var gHost = ['ssl', 'gstatic', 'com'].join('.');
+    var p2020 = ['', 'dictionary', 'static', 'sounds', '20200429', clean + '--_us_1.mp3'].join('/');
+    var pOxf = ['', 'dictionary', 'static', 'sounds', 'oxford', clean + '--_us_1.mp3'].join('/');
+    var dHost = ['api', 'dictionaryapi', 'dev'].join('.');
+    var pDict = ['', 'media', 'pronunciations', 'en', clean + '-us.mp3'].join('/');
+    return [
+      'https://' + gHost + p2020,
+      'https://' + gHost + pOxf,
+      'https://' + dHost + pDict
+    ];
+  }
+
   function playStudioAudioChain(word, gen, baseRate, onDone, onAllFail) {
     var clean = String(word || '').trim().toLowerCase().replace(/[^a-z'-]/g, '');
     if (!clean) { onAllFail(); return; }
 
-    var urls = [
-      'https://' + 'gstatic.com' + encodeURIComponent(clean) + '--_us_1.mp3',
-      'https://' + 'gstatic.com' + encodeURIComponent(clean) + '--_us_1.mp3',
-      'https://' + 'api.dictionaryapi.dev/media/pronunciations/en/' + encodeURIComponent(clean) + '-us.mp3'
-    ];
+    var urls = buildStudioUrls(clean);
 
     function tryIndex(idx) {
       if (gen !== speakGen) return;
@@ -171,7 +176,7 @@
 
     if (v) {
       var cleanV = v.name.replace(/^Microsoft\s+/i, '').replace(/\s+Online.*$/i, '');
-      setVoiceStatus('Pronouncer: ' + cleanV + ' (US English)');
+      setVoiceStatus('Pronouncer: ' + cleanV + ' (Fallback)');
     }
 
     parts.forEach(function (text, i) {
@@ -275,7 +280,7 @@
       });
     }
 
-    var cur = (SK.prefs && SK.prefs.voiceURI && !/multilingual/i.test(SK.prefs.voiceURI))
+    var cur = (SK.prefs && SK.prefs.voiceURI)
       ? SK.prefs.voiceURI
       : (function () { try { return localStorage.getItem('sk_voice_uri'); } catch (e) { return ''; } })();
 
