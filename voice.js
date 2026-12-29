@@ -4,26 +4,27 @@
   var $ = SK.$;
   var esc = SK.esc;
 
-  /* ---------- Text-to-Speech: Scripps Pronouncer (Jacques Bailly Style) + Real Dictionary Audio ---------- */
+  /* ---------- Text-to-Speech: Scripps Pronouncer (Monolingual US Baritone + Studio Audio) ---------- */
   var hasTTS = 'speechSynthesis' in window && typeof SpeechSynthesisUtterance !== 'undefined';
   function voices() { return hasTTS ? speechSynthesis.getVoices() : []; }
 
   var isUS = function (v) { return /^en[-_]US/i.test(v.lang); };
   var NOVELTY = /\b(albert|bad news|bahh|bells|boing|bubbles|cellos|good news|jester|organ|superstar|trinoids|whisper|wobble|zarvox|junior|ralph|fred|kathy|grandma|grandpa|rocko|shelley|eddy|flo|reed|sandy)\b/i;
 
+  // Strictly monolingual en-US male baritone voices (excludes Multilingual voices that switch to French/Spanish!)
   var BAILLY_VOICES = [
     /\bchristopher\b.*natural/i,
-    /\bandrew\b.*natural/i,
-    /\bbrian\b.*natural/i,
-    /\bguy\b.*natural/i,
-    /\bsteffan\b.*natural/i,
     /\beric\b.*natural/i,
-    /\b(christopher|andrew|brian|guy|steffan|eric|davis|jason|tony)\b/i,
-    /google us english/i
+    /\bsteffan\b.*natural/i,
+    /\bdavis\b.*natural/i,
+    /\bjason\b.*natural/i,
+    /\bguy\b.*natural/i,
+    /\btony\b.*natural/i,
+    /\b(christopher|eric|steffan|davis|jason|guy|tony|david|mark)\b/i
   ];
 
   var PREFERRED = [
-    /\b(christopher|andrew|brian|guy|aria|jenny|steffan|emma)\b.*natural/i,
+    /\b(christopher|eric|steffan|davis|aria|jenny|guy|michelle)\b.*natural/i,
     /google us english/i,
     /natural/i,
     /\b(samantha|allison|alex|zoe|nicky|daniel|sonia|ryan|libby)\b/i,
@@ -32,8 +33,9 @@
 
   function voiceScore(v) {
     if (NOVELTY.test(v.name)) return 99;
-    for (var i = 0; i < PREFERRED.length; i++) if (PREFERRED[i].test(v.name)) return i;
-    return PREFERRED.length + (v.localService ? 0 : 1);
+    var penalty = /multilingual/i.test(v.name) ? 20 : 0;
+    for (var i = 0; i < PREFERRED.length; i++) if (PREFERRED[i].test(v.name)) return i + penalty;
+    return PREFERRED.length + penalty + (v.localService ? 0 : 1);
   }
 
   function usVoices() {
@@ -42,11 +44,19 @@
 
   function pickBaillyVoice() {
     var us = usVoices();
+    // 1. Strictly non-multilingual US male baritone
     for (var i = 0; i < BAILLY_VOICES.length; i++) {
-      var match = us.find(function (v) { return BAILLY_VOICES[i].test(v.name); });
+      var match = us.find(function (v) {
+        return !/multilingual/i.test(v.name) && BAILLY_VOICES[i].test(v.name);
+      });
       if (match) return match;
     }
-    return us[0] || voices().find(function (v) { return /^en/i.test(v.lang) && !NOVELTY.test(v.name); }) || null;
+    // 2. Any non-multilingual US neural voice (e.g., Aria, Jenny, Michelle)
+    var nonMultiUS = us.find(function (v) { return !/multilingual/i.test(v.name) && /natural/i.test(v.name); });
+    if (nonMultiUS) return nonMultiUS;
+    // 3. Any non-multilingual US voice (e.g., Microsoft David / Mark)
+    var anyUS = us.find(function (v) { return !/multilingual/i.test(v.name); });
+    return anyUS || us[0] || voices().find(function (v) { return /^en/i.test(v.lang) && !NOVELTY.test(v.name); }) || null;
   }
 
   function getSavedURI() {
@@ -164,8 +174,8 @@
     parts.forEach(function (text, i) {
       var u = new SpeechSynthesisUtterance(text);
       if (v) { u.voice = v; u.lang = v.lang; } else u.lang = 'en-US';
-      u.rate = isBaillyMode ? Math.max(0.76, baseRate * 0.92) : baseRate;
-      u.pitch = isBaillyMode ? 0.88 : 1.0;
+      u.rate = isBaillyMode ? Math.max(0.78, baseRate * 0.94) : baseRate;
+      u.pitch = isBaillyMode ? 0.95 : 1.0;
       if (i === parts.length - 1) {
         u.onend = u.onerror = function () {
           unmuteMicSoon(onDone);
@@ -200,9 +210,10 @@
       }
 
       var uri = getSavedURI();
-      var useHuman = uri === '__human_dict__' && list.length === 1 && /^[a-zA-Z'-]+$/.test(list[0].trim());
+      var tryStudioAudio = (!uri || uri === '__bailly__' || uri === '__human_dict__') &&
+        list.length === 1 && /^[a-zA-Z'-]+$/.test(list[0].trim());
 
-      if (!useHuman) {
+      if (!tryStudioAudio) {
         speakWithTTS(list, onDone, rateOverride, 0);
         return;
       }
@@ -265,8 +276,7 @@
     }
 
     sel.innerHTML =
-      '<option value="__bailly__">★ Scripps Pronouncer (Dr. Bailly Baritone Style)</option>' +
-      '<option value="__human_dict__">★ Real Studio Human Voice (Dictionary Audio)</option>' +
+      '<option value="__bailly__">★ Scripps Pronouncer (Dr. Bailly + Studio Audio)</option>' +
       optGroup('American English (US)', usList) +
       optGroup('Other English Accents', otherList);
 
@@ -279,10 +289,8 @@
     }
 
     var cur = getSavedURI();
-    if (!cur || cur === '__bailly__') {
+    if (!cur || cur === '__bailly__' || cur === '__human_dict__') {
       sel.value = '__bailly__';
-    } else if (cur === '__human_dict__') {
-      sel.value = '__human_dict__';
     } else if (available.some(function (v) { return v.voiceURI === cur; })) {
       sel.value = cur;
     } else {
@@ -294,7 +302,7 @@
     var bailly = pickBaillyVoice();
     if (hint) {
       hint.textContent = bailly
-        ? 'Scripps Pronouncer using ' + bailly.name.replace(/^Microsoft\s+/i, '').replace(/\s+Online.*$/i, '') + ' (+ ' + available.length + ' voices).'
+        ? 'Studio Audio + ' + bailly.name.replace(/^Microsoft\s+/i, '').replace(/\s+Online.*$/i, '') + ' (+ ' + available.length + ' voices).'
         : 'Loading Edge neural voices...';
     }
   };
@@ -418,7 +426,6 @@
       if (t in SPOKEN_SYMBOL) { out += SPOKEN_SYMBOL[t]; kept++; singleLetters++; times = 1; continue; }
       if (SPOKEN_FILLER.has(t)) continue;
 
-      // Edge capitalizes spelled-out letter sequences in ALL CAPS (e.g., "ALCHEM", "ARMAT", "AT")
       if (raw.length >= 2 && /^\p{L}+$/u.test(raw) && raw === raw.toUpperCase() && raw !== raw.toLowerCase()) {
         out += raw.toLowerCase(); kept += raw.length; times = 1; continue;
       }
@@ -717,7 +724,6 @@
   };
 
   SK.voiceResetForWord = function () {
-    // Advance ignoreBefore past any previous word's speech results so old words never bleed over
     V.ignoreBefore = V.lastResultCount;
     flushTranscript();
     V.note = '';
