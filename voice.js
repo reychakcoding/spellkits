@@ -4,17 +4,30 @@
   var $ = SK.$;
   var esc = SK.esc;
 
-  /* ---------- Text-to-Speech + Real Human Dictionary Audio ---------- */
+  /* ---------- Text-to-Speech: Scripps Pronouncer (Jacques Bailly Style) + Real Dictionary Audio ---------- */
   var hasTTS = 'speechSynthesis' in window && typeof SpeechSynthesisUtterance !== 'undefined';
   function voices() { return hasTTS ? speechSynthesis.getVoices() : []; }
 
   var isUS = function (v) { return /^en[-_]US/i.test(v.lang); };
   var NOVELTY = /\b(albert|bad news|bahh|bells|boing|bubbles|cellos|good news|jester|organ|superstar|trinoids|whisper|wobble|zarvox|junior|ralph|fred|kathy|grandma|grandpa|rocko|shelley|eddy|flo|reed|sandy)\b/i;
+
+  // Male US baritone voices closest to Dr. Jacques Bailly (Scripps Official Pronouncer)
+  var BAILLY_VOICES = [
+    /\bchristopher\b.*natural/i,
+    /\bandrew\b.*natural/i,
+    /\bbrian\b.*natural/i,
+    /\bguy\b.*natural/i,
+    /\bsteffan\b.*natural/i,
+    /\beric\b.*natural/i,
+    /\b(christopher|andrew|brian|guy|steffan|eric|davis|jason|tony)\b/i,
+    /google us english/i
+  ];
+
   var PREFERRED = [
-    /natural/i,
+    /\b(christopher|andrew|brian|guy|aria|jenny|steffan|emma)\b.*natural/i,
     /google us english/i,
-    /\b(aria|jenny|guy|ava|andrew|emma|brian|christopher|steffan|michelle|eric|ana|samantha|allison|alex|zoe|nicky|sonia|ryan|libby|natasha|william|clara|liam)\b/i,
-    /google uk english/i,
+    /natural/i,
+    /\b(samantha|allison|alex|zoe|nicky|daniel|sonia|ryan|libby)\b/i,
     /microsoft/i
   ];
 
@@ -28,17 +41,23 @@
     return voices().filter(isUS).sort(function (a, b) { return voiceScore(a) - voiceScore(b); });
   }
 
+  function pickBaillyVoice() {
+    var us = usVoices();
+    for (var i = 0; i < BAILLY_VOICES.length; i++) {
+      var match = us.find(function (v) { return BAILLY_VOICES[i].test(v.name); });
+      if (match) return match;
+    }
+    return us[0] || voices().find(function (v) { return /^en/i.test(v.lang) && !NOVELTY.test(v.name); }) || null;
+  }
+
   function pickVoice() {
     var vs = voices();
     var uri = SK.prefs && SK.prefs.voiceURI;
-    if (uri && uri !== '__human_dict__') {
-      var match = vs.find(function (v) { return v.voiceURI === uri; });
-      if (match) return match;
+    if (!uri || uri === '__bailly__' || uri === '__human_dict__') {
+      return pickBaillyVoice();
     }
-    return usVoices()[0] ||
-           vs.find(function (v) { return /^en[-_](US|GB|CA|AU)/i.test(v.lang) && !NOVELTY.test(v.name); }) ||
-           vs.find(function (v) { return /^en/i.test(v.lang) && !NOVELTY.test(v.name); }) ||
-           null;
+    var match = vs.find(function (v) { return v.voiceURI === uri; });
+    return match || pickBaillyVoice();
   }
 
   var speakTimer = null;
@@ -81,8 +100,8 @@
     if (!clean) return Promise.resolve(null);
     if (clean in audioCache) return Promise.resolve(audioCache[clean]);
 
-    var endpoint = 'https://' + 'api.dictionaryapi.dev/api/v2/entries/en/' + encodeURIComponent(clean);
-    return fetch(endpoint)
+    var dictEndpoint = 'https://' + 'api.dictionaryapi.dev/api/v2/entries/en/' + encodeURIComponent(clean);
+    return fetch(dictEndpoint)
       .then(function (r) { return r.ok ? r.json() : null; })
       .then(function (data) {
         var url = null;
@@ -111,10 +130,16 @@
   function speakWithTTS(parts, onDone, rateOverride) {
     if (!hasTTS) { unmuteMicSoon(onDone); return; }
     var v = pickVoice();
+    var uri = SK.prefs && SK.prefs.voiceURI;
+    var isBaillyMode = !uri || uri === '__bailly__';
+    var baseRate = rateOverride || (SK.prefs && SK.prefs.rate) || 0.92;
+
     parts.forEach(function (text, i) {
       var u = new SpeechSynthesisUtterance(text);
       if (v) { u.voice = v; u.lang = v.lang; } else u.lang = 'en-US';
-      u.rate = rateOverride || (SK.prefs && SK.prefs.rate) || 0.92;
+      // Jacques Bailly cadence: calm, measured baritone delivery
+      u.rate = isBaillyMode ? Math.max(0.75, baseRate * 0.93) : baseRate;
+      u.pitch = isBaillyMode ? 0.90 : 1.0;
       if (i === parts.length - 1) {
         u.onend = u.onerror = function () {
           unmuteMicSoon(onDone);
@@ -148,8 +173,8 @@
         return;
       }
 
-      var useHuman = (!SK.prefs || !SK.prefs.voiceURI || SK.prefs.voiceURI === '__human_dict__') &&
-        list.length === 1 && /^[a-zA-Z'-]+$/.test(list[0].trim());
+      var uri = SK.prefs && SK.prefs.voiceURI;
+      var useHuman = uri === '__human_dict__' && list.length === 1 && /^[a-zA-Z'-]+$/.test(list[0].trim());
 
       if (!useHuman) {
         speakWithTTS(list, onDone, rateOverride);
@@ -214,36 +239,61 @@
     }
 
     sel.innerHTML =
-      '<option value="__human_dict__">★ Real Human Voice (Dictionary Audio)</option>' +
+      '<option value="__bailly__">★ Scripps Pronouncer (Dr. Bailly Baritone Style)</option>' +
+      '<option value="__human_dict__">★ Real Studio Human Voice (Dictionary Audio)</option>' +
       optGroup('American English (US)', usList) +
       optGroup('Other English Accents', otherList);
 
     var cur = SK.prefs && SK.prefs.voiceURI;
-    if (!cur || cur === '__human_dict__') {
+    if (!cur || cur === '__bailly__') {
+      sel.value = '__bailly__';
+    } else if (cur === '__human_dict__') {
       sel.value = '__human_dict__';
     } else if (available.some(function (v) { return v.voiceURI === cur; })) {
       sel.value = cur;
     } else {
-      sel.value = '__human_dict__';
+      sel.value = '__bailly__';
     }
 
     sel.disabled = false;
     var hint = $('#voiceHint');
+    var bailly = pickBaillyVoice();
     if (hint) {
-      hint.textContent = 'Real Human Dictionary Audio + ' + available.length + ' English voices ready.';
+      hint.textContent = bailly
+        ? 'Scripps Pronouncer using ' + bailly.name.replace(/^Microsoft\s+/i, '').replace(/\s+Online.*$/i, '') + ' (+ ' + available.length + ' voices).'
+        : 'Scripps Pronouncer + ' + available.length + ' voices ready.';
     }
   };
   if (hasTTS) speechSynthesis.addEventListener('voiceschanged', SK.fillVoiceSelect);
 
-  /* ---------- Spoken Letters Parser (Single Letters + "B as in Boy" + NATO + Merged Chunks) ---------- */
+  /* ---------- Spoken Letters Parser (Strict Single-Letter & Phonetic Matching) ---------- */
   var LETTER_WORDS = {
-    a: ['ay', 'eh', 'alpha'], b: ['bee', 'be', 'bravo'], c: ['see', 'sea', 'cee', 'charlie'], d: ['dee', 'delta'],
-    e: ['ee', 'echo'], f: ['eff', 'ef', 'foxtrot'], g: ['gee', 'jee', 'golf'], h: ['aitch', 'haitch', 'hotel'],
-    i: ['eye', 'aye', 'india'], j: ['jay', 'juliet', 'juliett'], k: ['kay', 'kilo'], l: ['el', 'ell', 'lima'],
-    m: ['em', 'mike'], n: ['en', 'november'], o: ['oh', 'owe', 'oscar'], p: ['pea', 'pee', 'papa'],
-    q: ['cue', 'queue', 'quebec'], r: ['are', 'ar', 'romeo'], s: ['ess', 'es', 'sierra'], t: ['tea', 'tee', 'tango'],
-    u: ['you', 'ewe', 'yew', 'uniform'], v: ['vee', 'victor'], w: ['dubya', 'whiskey'], x: ['ex', 'xray'],
-    y: ['why', 'wye', 'yankee'], z: ['zee', 'zed', 'zulu']
+    a: ['ay', 'eh', 'hey', 'alpha'],
+    b: ['bee', 'be', 'bravo'],
+    c: ['see', 'sea', 'cee', 'charlie'],
+    d: ['dee', 'delta'],
+    e: ['ee', 'echo'],
+    f: ['eff', 'ef', 'foxtrot'],
+    g: ['gee', 'jee', 'golf'],
+    h: ['aitch', 'haitch', 'age', 'hotel'],
+    i: ['eye', 'aye', 'india'],
+    j: ['jay', 'juliet', 'juliett'],
+    k: ['kay', 'okay', 'kilo'],
+    l: ['el', 'ell', 'lima'],
+    m: ['em', 'am', 'mike'],
+    n: ['en', 'in', 'november'],
+    o: ['oh', 'owe', 'oscar'],
+    p: ['pea', 'pee', 'papa'],
+    q: ['cue', 'queue', 'kew', 'quebec'],
+    r: ['are', 'ar', 'our', 'romeo'],
+    s: ['ess', 'es', 'ass', 'sierra'],
+    t: ['tea', 'tee', 'tango'],
+    u: ['you', 'ewe', 'yew', 'uniform'],
+    v: ['vee', 'victor'],
+    w: ['dubya', 'whiskey'],
+    x: ['ex', 'eggs', 'xray'],
+    y: ['why', 'wye', 'yankee'],
+    z: ['zee', 'zed', 'zulu']
   };
   var LETTER_OF = {};
   Object.keys(LETTER_WORDS).forEach(function (l) {
@@ -255,7 +305,7 @@
   var SPOKEN_ACCENT = { acute: '\u0301', aigu: '\u0301', grave: '\u0300', umlaut: '\u0308', diaeresis: '\u0308', dieresis: '\u0308', tilde: '\u0303', cedilla: '\u0327', circumflex: '\u0302' };
   var SPOKEN_FILLER = new Set([
     'capital', 'uppercase', 'upper', 'lowercase', 'lower', 'small', 'letter', 'letters', 'case',
-    'the', 'and', 'then', 'um', 'uh', 'uhm', 'er', 'erm', 'hm', 'hmm', 'mm', 'ok', 'okay', 'so',
+    'the', 'and', 'then', 'um', 'uh', 'uhm', 'er', 'erm', 'hm', 'hmm', 'mm', 'ok', 'so',
     'spell', 'spelling', 'word', 'is', 'please', 'can', 'you', 'give', 'me', 'a', 'an', 'of'
   ]);
 
@@ -302,7 +352,7 @@
       ? SK.foldMarks(SK.P.list[SK.P.i].word).toLowerCase().replace(/[^a-z]/g, '')
       : '';
 
-    // If speller says the whole word before and/or after spelling ("armature a r m a t u r e armature"), strip the framing word
+    // Strip the spoken target word only when it frames actual spelled letters
     if (target && toks.length > 1 && SK.foldMarks(toks[0]).toLowerCase() === target) toks.shift();
     if (target && toks.length > 1 && SK.foldMarks(toks[toks.length - 1]).toLowerCase() === target) toks.pop();
 
@@ -328,13 +378,9 @@
       if (t in SPOKEN_SYMBOL) { out += SPOKEN_SYMBOL[t]; kept++; singleLetters++; times = 1; continue; }
       if (SPOKEN_FILLER.has(t)) continue;
 
+      // Only accept uppercase acronyms (e.g. "AT", "IO", "ER") when Edge capitalizes spelled pairs
       if (raw.length >= 2 && raw.length <= 3 && /^\p{L}+$/u.test(raw) && raw === raw.toUpperCase() && raw !== raw.toLowerCase()) {
         out += raw.toLowerCase(); kept += raw.length; times = 1; continue;
-      }
-
-      // When spelling rapidly, Edge often merges adjacent letters into chunks like "ARMAT" + "Ure"
-      if (toks.length >= 2 && /^\p{L}{2,7}$/u.test(raw) && SK.foldMarks(t) !== target) {
-        out += t; kept += t.length; times = 1; continue;
       }
 
       dropped++; times = 1;
@@ -355,7 +401,7 @@
     var best = result[0] ? result[0].transcript : '', bestScore = -Infinity;
     for (var a = 0; a < result.length; a++) {
       var tr = result[a].transcript, r = parseSpelled(tr);
-      var score = r.singleLetters * 4 + r.kept * 2 - r.dropped * 3;
+      var score = r.singleLetters * 5 + r.kept * 2 - r.dropped * 4;
       if (score > bestScore) { best = tr; bestScore = score; }
     }
     return best;
@@ -526,7 +572,7 @@
         var nextRec = new SR();
         nextRec.lang = 'en-US';
         nextRec.interimResults = true;
-        nextRec.maxAlternatives = 3;
+        nextRec.maxAlternatives = 5;
         nextRec.continuous = true;
         V.rec = nextRec;
         bindRecognitionEvents(nextRec);
@@ -553,7 +599,7 @@
     }
 
     var r = new SR();
-    r.lang = 'en-US'; r.interimResults = true; r.maxAlternatives = 3; r.continuous = true;
+    r.lang = 'en-US'; r.interimResults = true; r.maxAlternatives = 5; r.continuous = true;
     V = {
       rec: r, on: true, muted: false, skipMode: false, userStopped: false, netRetries: 0, ignoreBefore: 0,
       savedChunks: [], finals: '', interim: '', heard: '', note: '', err: '',
