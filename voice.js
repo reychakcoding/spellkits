@@ -4,23 +4,23 @@
   var $ = SK.$;
   var esc = SK.esc;
 
-  /* ---------- Text-to-Speech: Scripps Pronouncer (Monolingual US Baritone + Studio Audio) ---------- */
+  /* ---------- Text-to-Speech: Scripps Pronouncer (Pure US Neural + Strict US Studio Audio) ---------- */
   var hasTTS = 'speechSynthesis' in window && typeof SpeechSynthesisUtterance !== 'undefined';
   function voices() { return hasTTS ? speechSynthesis.getVoices() : []; }
 
   var isUS = function (v) { return /^en[-_]US/i.test(v.lang); };
   var NOVELTY = /\b(albert|bad news|bahh|bells|boing|bubbles|cellos|good news|jester|organ|superstar|trinoids|whisper|wobble|zarvox|junior|ralph|fred|kathy|grandma|grandpa|rocko|shelley|eddy|flo|reed|sandy)\b/i;
 
-  // Strictly monolingual en-US male baritone voices (excludes Multilingual voices that switch to French/Spanish!)
+  // Strictly monolingual en-US male voices (never Multilingual, which switches to French on words like "alimentation")
   var BAILLY_VOICES = [
     /\bchristopher\b.*natural/i,
     /\beric\b.*natural/i,
     /\bsteffan\b.*natural/i,
     /\bdavis\b.*natural/i,
-    /\bjason\b.*natural/i,
     /\bguy\b.*natural/i,
+    /\bjason\b.*natural/i,
     /\btony\b.*natural/i,
-    /\b(christopher|eric|steffan|davis|jason|guy|tony|david|mark)\b/i
+    /\b(christopher|eric|steffan|davis|guy|jason|tony|david|mark)\b/i
   ];
 
   var PREFERRED = [
@@ -33,7 +33,7 @@
 
   function voiceScore(v) {
     if (NOVELTY.test(v.name)) return 99;
-    var penalty = /multilingual/i.test(v.name) ? 20 : 0;
+    var penalty = /multilingual/i.test(v.name) ? 30 : 0;
     for (var i = 0; i < PREFERRED.length; i++) if (PREFERRED[i].test(v.name)) return i + penalty;
     return PREFERRED.length + penalty + (v.localService ? 0 : 1);
   }
@@ -44,23 +44,22 @@
 
   function pickBaillyVoice() {
     var us = usVoices();
-    // 1. Strictly non-multilingual US male baritone
     for (var i = 0; i < BAILLY_VOICES.length; i++) {
       var match = us.find(function (v) {
         return !/multilingual/i.test(v.name) && BAILLY_VOICES[i].test(v.name);
       });
       if (match) return match;
     }
-    // 2. Any non-multilingual US neural voice (e.g., Aria, Jenny, Michelle)
     var nonMultiUS = us.find(function (v) { return !/multilingual/i.test(v.name) && /natural/i.test(v.name); });
     if (nonMultiUS) return nonMultiUS;
-    // 3. Any non-multilingual US voice (e.g., Microsoft David / Mark)
     var anyUS = us.find(function (v) { return !/multilingual/i.test(v.name); });
     return anyUS || us[0] || voices().find(function (v) { return /^en/i.test(v.lang) && !NOVELTY.test(v.name); }) || null;
   }
 
   function getSavedURI() {
-    if (SK.prefs && SK.prefs.voiceURI) return SK.prefs.voiceURI;
+    var sel = $('#voiceSel');
+    if (sel && sel.value) return sel.value;
+    if (SK.prefs && SK.prefs.voiceURI && !/multilingual/i.test(SK.prefs.voiceURI)) return SK.prefs.voiceURI;
     try { return localStorage.getItem('sk_voice_uri') || '__bailly__'; } catch (e) { return '__bailly__'; }
   }
 
@@ -72,6 +71,11 @@
       if (match) return match;
     }
     return pickBaillyVoice();
+  }
+
+  function setVoiceStatus(label) {
+    var hint = $('#voiceHint');
+    if (hint && label) hint.textContent = label;
   }
 
   var speakTimer = null;
@@ -124,13 +128,9 @@
         if (Array.isArray(data)) {
           for (var i = 0; i < data.length && !url; i++) {
             var phs = data[i].phonetics || [];
+            // Strictly accept ONLY verified US English recordings (-us.mp3)
             for (var j = 0; j < phs.length; j++) {
               if (phs[j].audio && /-us\.mp3$/i.test(phs[j].audio)) { url = phs[j].audio; break; }
-            }
-            if (!url) {
-              for (var k = 0; k < phs.length; k++) {
-                if (phs[k].audio && /^https?:\/\//i.test(phs[k].audio)) { url = phs[k].audio; break; }
-              }
             }
           }
         }
@@ -171,11 +171,16 @@
     var isBaillyMode = !uri || uri === '__bailly__';
     var baseRate = rateOverride || (SK.prefs && SK.prefs.rate) || 0.92;
 
+    if (v) {
+      var cleanV = v.name.replace(/^Microsoft\s+/i, '').replace(/\s+Online.*$/i, '');
+      setVoiceStatus('Pronouncer: ' + cleanV + ' (US English)');
+    }
+
     parts.forEach(function (text, i) {
       var u = new SpeechSynthesisUtterance(text);
-      if (v) { u.voice = v; u.lang = v.lang; } else u.lang = 'en-US';
-      u.rate = isBaillyMode ? Math.max(0.78, baseRate * 0.94) : baseRate;
-      u.pitch = isBaillyMode ? 0.95 : 1.0;
+      if (v) { u.voice = v; u.lang = 'en-US'; } else u.lang = 'en-US';
+      u.rate = isBaillyMode ? Math.max(0.80, baseRate * 0.94) : baseRate;
+      u.pitch = 1.0; // Native pitch avoids neural voice distortion
       if (i === parts.length - 1) {
         u.onend = u.onerror = function () {
           unmuteMicSoon(onDone);
@@ -224,10 +229,11 @@
           speakWithTTS(list, onDone, rateOverride, 0);
           return;
         }
+        setVoiceStatus('Pronouncer: Studio US Recording');
         var audio = new Audio(url);
         activeAudio = audio;
         var baseRate = rateOverride || (SK.prefs && SK.prefs.rate) || 0.92;
-        audio.playbackRate = Math.min(1.3, Math.max(0.7, baseRate / 0.92));
+        audio.playbackRate = Math.min(1.25, Math.max(0.75, baseRate / 0.92));
         audio.onended = function () {
           activeAudio = null;
           unmuteMicSoon(onDone);
@@ -276,7 +282,7 @@
     }
 
     sel.innerHTML =
-      '<option value="__bailly__">★ Scripps Pronouncer (Dr. Bailly + Studio Audio)</option>' +
+      '<option value="__bailly__">★ Scripps Pronouncer (Pure US + Studio Audio)</option>' +
       optGroup('American English (US)', usList) +
       optGroup('Other English Accents', otherList);
 
@@ -288,7 +294,10 @@
       });
     }
 
-    var cur = getSavedURI();
+    var cur = (SK.prefs && SK.prefs.voiceURI && !/multilingual/i.test(SK.prefs.voiceURI))
+      ? SK.prefs.voiceURI
+      : (function () { try { return localStorage.getItem('sk_voice_uri'); } catch (e) { return ''; } })();
+
     if (!cur || cur === '__bailly__' || cur === '__human_dict__') {
       sel.value = '__bailly__';
     } else if (available.some(function (v) { return v.voiceURI === cur; })) {
@@ -298,13 +307,12 @@
     }
 
     sel.disabled = false;
-    var hint = $('#voiceHint');
     var bailly = pickBaillyVoice();
-    if (hint) {
-      hint.textContent = bailly
-        ? 'Studio Audio + ' + bailly.name.replace(/^Microsoft\s+/i, '').replace(/\s+Online.*$/i, '') + ' (+ ' + available.length + ' voices).'
-        : 'Loading Edge neural voices...';
-    }
+    setVoiceStatus(
+      bailly
+        ? 'Ready: Studio US Audio + ' + bailly.name.replace(/^Microsoft\s+/i, '').replace(/\s+Online.*$/i, '')
+        : 'Loading Edge US neural voices...'
+    );
   };
   if (hasTTS) {
     speechSynthesis.addEventListener('voiceschanged', SK.fillVoiceSelect);
