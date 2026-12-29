@@ -4,7 +4,7 @@
   var $ = SK.$;
   var esc = SK.esc;
 
-  /* ---------- Text-to-Speech: Real Human Studio Audio + Edge US Baritone ---------- */
+  /* ---------- Text-to-Speech: Studio Audio + Dictionary IPA Phonetic Engine ---------- */
   var hasTTS = 'speechSynthesis' in window && typeof SpeechSynthesisUtterance !== 'undefined';
   function voices() { return hasTTS ? speechSynthesis.getVoices() : []; }
 
@@ -74,30 +74,78 @@
     if (hint && label) hint.textContent = label;
   }
 
-  // Phonetic hints so Edge's neural lexicon keeps natural American stress without over-stressing -tion
-  var TTS_PHONETIC_FIXES = {
-    alimentation: 'alimen-tation',
-    alimentary: 'alimen-tary',
-    liaison: 'lee-ay-zon',
-    reconnaissance: 'rih-kon-uh-suhns',
-    bouillon: 'bool-yon',
-    horsdoeuvre: 'or-durv',
-    entrepreneur: 'on-truh-pruh-nur',
-    connoisseur: 'kon-uh-sur',
-    bourgeoisie: 'boor-zhwah-zee',
-    debacle: 'day-bah-kuhl',
-    facade: 'fuh-sahd',
-    niche: 'nich'
-  };
+  /* ---------- IPA → American English Phonetic Respelling Converter ---------- */
+  function ipaToRespelling(ipa) {
+    if (!ipa) return '';
+    var s = String(ipa)
+      .replace(/^\/+|\/+$/g, '')
+      .replace(/^\[+|\]+$/g, '')
+      .replace(/\(ə\)/g, 'uh')
+      .replace(/\(.\)/g, '')
+      .trim();
 
-  function toAmericanPhonetic(word) {
-    var w = String(word || '').trim();
-    var key = w.toLowerCase().replace(/[^a-z]/g, '');
-    if (TTS_PHONETIC_FIXES[key]) return TTS_PHONETIC_FIXES[key];
-    if (/^[a-z]{5,}ation$/i.test(w)) {
-      return w.replace(/ation$/i, 'tation');
-    }
-    return w;
+    if (!s) return '';
+
+    // Split on syllable dots or stress markers while keeping stress awareness
+    var rawSyllables = s
+      .replace(/([ˈˌ])/g, '.$1')
+      .split('.')
+      .map(function (part) { return part.trim(); })
+      .filter(Boolean);
+
+    var mapped = rawSyllables.map(function (syl) {
+      var stressed = syl.indexOf('ˈ') !== -1;
+      var t = syl.replace(/[ˈˌːˑ]/g, '');
+
+      // Multi-character diphthongs & affricates first
+      t = t
+        .replace(/tʃ/g, 'ch')
+        .replace(/dʒ/g, 'j')
+        .replace(/eɪ/g, 'ay')
+        .replace(/aɪ/g, 'eye')
+        .replace(/ɔɪ/g, 'oy')
+        .replace(/aʊ/g, 'ow')
+        .replace(/oʊ|əʊ/g, 'oh')
+        .replace(/juː|ju/g, 'yoo')
+        .replace(/ɪər|ɪə/g, 'eer')
+        .replace(/eər|ɛər|ɛə/g, 'air')
+        .replace(/ʊər|ʊə/g, 'oor')
+        .replace(/ɑːr|ɑr/g, 'ar')
+        .replace(/ɔːr|ɔr/g, 'or')
+        .replace(/ɜːr|ɝ|ɚ/g, 'ur')
+        .replace(/iː/g, 'ee')
+        .replace(/uː/g, 'oo')
+        .replace(/ɑː/g, 'ah')
+        .replace(/ɔː/g, 'aw');
+
+      // Single IPA symbols -> clear American phonetic spelling
+      t = t
+        .replace(/æ/g, 'a')
+        .replace(/ɛ/g, 'eh')
+        .replace(/e/g, 'eh')
+        .replace(/ɪ/g, 'ih')
+        .replace(/i/g, 'ee')
+        .replace(/ɒ|ɑ/g, 'ah')
+        .replace(/ɔ/g, 'aw')
+        .replace(/ʊ/g, 'uu')
+        .replace(/u/g, 'oo')
+        .replace(/ʌ|ə/g, 'uh')
+        .replace(/ʃ/g, 'sh')
+        .replace(/ʒ/g, 'zh')
+        .replace(/θ/g, 'th')
+        .replace(/ð/g, 'th')
+        .replace(/ŋ/g, 'ng')
+        .replace(/ɹ|ɾ/g, 'r')
+        .replace(/j/g, 'y')
+        .replace(/ɡ/g, 'g')
+        .replace(/ʔ/g, '');
+
+      // Clean leftover non-ASCII IPA characters
+      t = t.replace(/[^a-zA-Z'-]/g, '');
+      return stressed ? t.toUpperCase() : t.toLowerCase();
+    }).filter(Boolean);
+
+    return mapped.join('-');
   }
 
   var speakTimer = null;
@@ -105,8 +153,8 @@
   var keepAliveTimer = null;
   var activeAudio = null;
   var speakGen = 0;
-  var audioUrlCache = {};
-  var activeUtterances = []; // Prevents Chromium GC from killing utterances mid-speech
+  var dictCache = {}; // { cleanWord: { audioUrl, ipa, respelling } }
+  var activeUtterances = [];
 
   function clearSpeechTimers() {
     clearTimeout(speakTimer);
@@ -148,63 +196,84 @@
     document.querySelectorAll('audio, video').forEach(function (m) { try { m.pause(); } catch (e) {} });
   };
 
-  function fetchDictionaryAudio(clean) {
-    if (clean in audioUrlCache) return Promise.resolve(audioUrlCache[clean]);
-    var host = ['api', 'dictionaryapi', 'dev'].join('.');
-    var path = ['', 'api', 'v2', 'entries', 'en', encodeURIComponent(clean)].join('/');
+  function lookupDictionaryData(clean) {
+    if (clean in dictCache) return Promise.resolve(dictCache[clean]);
+
+    var dHost = ['api', 'dictionaryapi', 'dev'].join('.');
+    var dPath = ['', 'api', 'v2', 'entries', 'en', encodeURIComponent(clean)].join('/');
 
     var timeoutPromise = new Promise(function (resolve) {
       setTimeout(function () { resolve(null); }, 3500);
     });
 
-    var fetchPromise = fetch('https://' + host + path)
+    var fetchPromise = fetch('https://' + dHost + dPath)
       .then(function (r) { return r.ok ? r.json() : null; })
       .then(function (data) {
-        var url = null;
+        var audioUrl = null;
+        var ipa = '';
+
         if (Array.isArray(data)) {
-          for (var i = 0; i < data.length && !url; i++) {
+          for (var i = 0; i < data.length; i++) {
+            if (!ipa && data[i].phonetic) ipa = data[i].phonetic;
             var phs = data[i].phonetics || [];
             for (var j = 0; j < phs.length; j++) {
-              if (phs[j].audio && /-us\.mp3$/i.test(phs[j].audio)) { url = phs[j].audio; break; }
+              if (!ipa && phs[j].text) ipa = phs[j].text;
+              if (!audioUrl && phs[j].audio && /-us\.mp3$/i.test(phs[j].audio)) {
+                audioUrl = phs[j].audio;
+                if (phs[j].text) ipa = phs[j].text;
+              }
             }
-            if (!url) {
+            if (!audioUrl) {
               for (var k = 0; k < phs.length; k++) {
-                if (phs[k].audio && /^https?:\/\//i.test(phs[k].audio)) { url = phs[k].audio; break; }
+                if (phs[k].audio && /^https?:\/\//i.test(phs[k].audio)) {
+                  audioUrl = phs[k].audio;
+                  break;
+                }
               }
             }
           }
         }
-        audioUrlCache[clean] = url;
-        return url;
+
+        var result = {
+          audioUrl: audioUrl,
+          ipa: ipa,
+          respelling: ipaToRespelling(ipa)
+        };
+        dictCache[clean] = result;
+        return result;
       })
       .catch(function () {
-        audioUrlCache[clean] = null;
-        return null;
+        var empty = { audioUrl: null, ipa: '', respelling: '' };
+        dictCache[clean] = empty;
+        return empty;
       });
 
-    return Promise.race([fetchPromise, timeoutPromise]);
+    return Promise.race([fetchPromise, timeoutPromise]).then(function (res) {
+      return res || { audioUrl: null, ipa: '', respelling: '' };
+    });
   }
 
-  function runTTS(parts, onDone, rateOverride, retryCount, gen) {
+  function runTTS(parts, onDone, rateOverride, retryCount, gen, phoneticMeta) {
     if (gen !== speakGen) return;
     if (!hasTTS) { unmuteMicSoon(onDone); return; }
 
     var v = pickVoice();
     if ((!v || !/natural/i.test(v.name)) && (retryCount || 0) < 3) {
-      setTimeout(function () { runTTS(parts, onDone, rateOverride, (retryCount || 0) + 1, gen); }, 200);
+      setTimeout(function () { runTTS(parts, onDone, rateOverride, (retryCount || 0) + 1, gen, phoneticMeta); }, 200);
       return;
     }
 
     var baseRate = rateOverride || (SK.prefs && SK.prefs.rate) || 0.92;
     if (v) {
       var cleanV = v.name.replace(/^Microsoft\s+/i, '').replace(/\s+Online.*$/i, '');
-      setVoiceStatus('Pronouncer: ' + cleanV);
+      var extra = phoneticMeta && phoneticMeta.ipa ? ' · ' + phoneticMeta.ipa : '';
+      setVoiceStatus('Pronouncer: ' + cleanV + extra);
     }
 
     var spokenParts = parts.map(function (text) {
       var trimmed = String(text || '').trim();
-      if (/^[a-zA-Z'-]+$/.test(trimmed)) {
-        return toAmericanPhonetic(trimmed);
+      if (/^[a-zA-Z'-]+$/.test(trimmed) && phoneticMeta && phoneticMeta.respelling) {
+        return phoneticMeta.respelling;
       }
       return trimmed;
     });
@@ -216,7 +285,6 @@
     var totalChars = spokenParts.join(' ').length;
     var maxExpectedMs = Math.max(4000, Math.min(25000, totalChars * 95));
 
-    // Watchdog: recovers cleanly if Chromium's TTS engine hangs without firing onend
     clearTimeout(watchdogTimer);
     watchdogTimer = setTimeout(function () {
       if (gen === speakGen) {
@@ -225,7 +293,6 @@
       }
     }, maxExpectedMs);
 
-    // Keep-alive: prevents Chromium from cutting off long definitions/sentences at ~15s
     clearInterval(keepAliveTimer);
     keepAliveTimer = setInterval(function () {
       if (gen !== speakGen || !speechSynthesis.speaking) {
@@ -284,23 +351,25 @@
 
       var uri = getSavedURI();
       var baseRate = rateOverride || (SK.prefs && SK.prefs.rate) || 0.92;
-      var tryHumanAudio = (!uri || uri === '__bailly__' || uri === '__human_dict__') &&
-        list.length === 1 && /^[a-zA-Z'-]+$/.test(list[0].trim());
+      var isSingleWord = list.length === 1 && /^[a-zA-Z'-]+$/.test(list[0].trim());
 
-      if (!tryHumanAudio) {
-        runTTS(list, onDone, rateOverride, 0, gen);
+      if (!isSingleWord) {
+        runTTS(list, onDone, rateOverride, 0, gen, null);
         return;
       }
 
       setSpeaking(true);
       var clean = list[0].trim().toLowerCase().replace(/[^a-z'-]/g, '');
-      fetchDictionaryAudio(clean).then(function (url) {
+      var allowHumanAudio = !uri || uri === '__bailly__' || uri === '__human_dict__';
+
+      lookupDictionaryData(clean).then(function (meta) {
         if (gen !== speakGen) return;
-        if (!url) {
-          runTTS(list, onDone, rateOverride, 0, gen);
+        if (!allowHumanAudio || !meta.audioUrl) {
+          runTTS(list, onDone, rateOverride, 0, gen, meta);
           return;
         }
-        var audio = new Audio(url);
+
+        var audio = new Audio(meta.audioUrl);
         activeAudio = audio;
         audio.playbackRate = Math.min(1.25, Math.max(0.75, baseRate / 0.92));
 
@@ -309,12 +378,14 @@
           if (gen === speakGen) {
             try { audio.pause(); } catch (e) {}
             activeAudio = null;
-            runTTS(list, onDone, rateOverride, 0, gen);
+            runTTS(list, onDone, rateOverride, 0, gen, meta);
           }
         }, 5000);
 
         audio.onplaying = function () {
-          if (gen === speakGen) setVoiceStatus('Pronouncer: Real Human Dictionary Audio');
+          if (gen === speakGen) {
+            setVoiceStatus('Pronouncer: Studio Audio' + (meta.ipa ? ' · ' + meta.ipa : ''));
+          }
         };
         audio.onended = function () {
           if (gen !== speakGen) return;
@@ -324,12 +395,12 @@
         audio.onerror = function () {
           if (gen !== speakGen) return;
           activeAudio = null;
-          runTTS(list, onDone, rateOverride, 0, gen);
+          runTTS(list, onDone, rateOverride, 0, gen, meta);
         };
         audio.play().catch(function () {
           if (gen !== speakGen) return;
           activeAudio = null;
-          runTTS(list, onDone, rateOverride, 0, gen);
+          runTTS(list, onDone, rateOverride, 0, gen, meta);
         });
       });
     }, 80);
@@ -367,7 +438,7 @@
     }
 
     sel.innerHTML =
-      '<option value="__bailly__">★ Scripps Pronouncer (Human Audio + US Baritone)</option>' +
+      '<option value="__bailly__">★ Scripps Pronouncer (Studio Audio + IPA Phonetics)</option>' +
       optGroup('American English (US)', usList) +
       optGroup('Other English Accents', otherList);
 
@@ -395,8 +466,8 @@
     var bailly = pickBaillyVoice();
     setVoiceStatus(
       bailly
-        ? 'Ready: Human Audio + ' + bailly.name.replace(/^Microsoft\s+/i, '').replace(/\s+Online.*$/i, '')
-        : 'Ready: Human Dictionary Audio'
+        ? 'Ready: Dictionary IPA Phonetics + ' + bailly.name.replace(/^Microsoft\s+/i, '').replace(/\s+Online.*$/i, '')
+        : 'Ready: Dictionary IPA Phonetics'
     );
   };
   if (hasTTS) {
