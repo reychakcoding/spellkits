@@ -1,4 +1,4 @@
-/* Speed Triage Mode + Split Missed Words into 50-Word Kits */
+/* Speed Triage Mode (Zero-Pause Correct + 1s Wrong Flash) + Split Missed (50/kit) + Wiktionary Fallback */
 (function () {
   'use strict';
 
@@ -6,12 +6,70 @@
   var triageOn = false;
   try { triageOn = localStorage.getItem('sk_speed_triage') === '1'; } catch (e) {}
 
-  /* ---------- 1. Speed Triage Audio & Auto-Advance ---------- */
+  /* ---------- 0. Wiktionary Definition Fallback ---------- */
+  var origFetch = window.fetch;
+  if (typeof origFetch === 'function') {
+    window.fetch = function (input, init) {
+      var url = typeof input === 'string' ? input : (input && input.url) || '';
+      var m = url.match(/api\.dictionaryapi\.dev\/api\/v2\/entries\/en\/([^/?#]+)/i);
+      if (!m) return origFetch.apply(this, arguments);
+      var word = decodeURIComponent(m[1]).trim().toLowerCase();
+      return origFetch.apply(this, arguments)
+        .then(function (resp) { return (resp && resp.ok) ? resp : fetchFromWiktionary(word); })
+        .catch(function () { return fetchFromWiktionary(word); });
+    };
+  }
+
+  function stripHtml(html) {
+    var tmp = document.createElement('div');
+    tmp.innerHTML = String(html || '');
+    return (tmp.textContent || tmp.innerText || '').replace(/\s+/g, ' ').trim();
+  }
+
+  function fetchFromWiktionary(word) {
+    var wikiUrl = 'https://' + 'en.wiktionary.org/api/rest_v1/page/definition/' + encodeURIComponent(word);
+    return origFetch(wikiUrl)
+      .then(function (r) { return r.ok ? r.json() : null; })
+      .then(function (data) {
+        var enList = data && data.en;
+        if (!Array.isArray(enList) || !enList.length) {
+          return new Response(JSON.stringify({ title: 'No Definitions Found' }), {
+            status: 404, headers: { 'Content-Type': 'application/json' }
+          });
+        }
+        var meanings = [];
+        enList.forEach(function (entry) {
+          var pos = (entry.partOfSpeech || '').toLowerCase();
+          var defs = (entry.definitions || []).slice(0, 3).map(function (d) {
+            var defText = stripHtml(d.definition);
+            var exText = '';
+            if (Array.isArray(d.examples) && d.examples.length) exText = stripHtml(d.examples[0]);
+            else if (Array.isArray(d.parsedExamples) && d.parsedExamples.length) exText = stripHtml(d.parsedExamples[0].example);
+            return defText ? { definition: defText, example: exText } : null;
+          }).filter(Boolean);
+          if (defs.length) meanings.push({ partOfSpeech: pos || 'word', definitions: defs });
+        });
+        if (!meanings.length) {
+          return new Response(JSON.stringify({ title: 'No Definitions Found' }), {
+            status: 404, headers: { 'Content-Type': 'application/json' }
+          });
+        }
+        return new Response(JSON.stringify([{ word: word, phonetics: [], meanings: meanings }]), {
+          status: 200, headers: { 'Content-Type': 'application/json' }
+        });
+      })
+      .catch(function () {
+        return new Response(JSON.stringify({ title: 'Lookup Failed' }), {
+          status: 404, headers: { 'Content-Type': 'application/json' }
+        });
+      });
+  }
+
+  /* ---------- 1. Speed Triage: Word-Only Fast Audio + Instant Correct / 1s Wrong Advance ---------- */
   var origSpeak = SK.speak;
   if (typeof origSpeak === 'function') {
     SK.speak = function (parts, onDone, rateOverride) {
       if (triageOn && Array.isArray(parts) && parts.length > 2) {
-        // Rapid triage: pronounce only the word itself at 1.15x speed
         var fastRate = rateOverride || Math.min(1.3, ((SK.prefs && SK.prefs.rate) || 0.92) * 1.18);
         return origSpeak.call(this, [parts[0]], onDone, fastRate);
       }
@@ -19,34 +77,26 @@
     };
   }
 
-  function triggerInstantMiss() {
-    var P = SK.P;
-    if (!P || SK.view !== 'practice' || P.stage !== 'asking') return;
-    var inp = document.getElementById('answer');
-    if (inp) inp.value = '__TRIAGE_MISS__';
-    if (typeof SK.submitAnswer === 'function') SK.submitAnswer();
-    setTimeout(function () {
-      if (SK.P && SK.P.stage === 'checked') {
-        var nextBtn = document.getElementById('nextBtn') || document.querySelector('[data-act="next"]');
-        if (nextBtn) nextBtn.click();
+  function clickNextWord() {
+    if (!SK.P || SK.P.stage !== 'checked') return;
+    var nextBtn = document.getElementById('nextBtn') || document.querySelector('[data-act="next"]');
+    if (nextBtn) {
+      nextBtn.click();
+    } else {
+      var btns = document.querySelectorAll('button');
+      for (var i = 0; i < btns.length; i++) {
+        if (/^next\b/i.test((btns[i].textContent || '').trim())) {
+          btns[i].click();
+          break;
+        }
       }
-    }, 320);
-  }
-
-  document.addEventListener('keydown', function (e) {
-    if (!triageOn || SK.view !== 'practice') return;
-    if (e.altKey && e.key.toLowerCase() === 'x') {
-      e.preventDefault();
-      triggerInstantMiss();
     }
-  });
+  }
 
   /* ---------- 2. Split Missed Words into 50-Word Kits ---------- */
   function findMissedWordsAndStorageKey() {
     var bestKey = null;
     var bestArr = null;
-
-    // Check common SK state properties first
     var candidates = [SK.missed, SK.missedWords, SK.state && SK.state.missed];
     for (var c = 0; c < candidates.length; c++) {
       if (Array.isArray(candidates[c]) && candidates[c].length) {
@@ -54,8 +104,6 @@
         break;
       }
     }
-
-    // Scan localStorage for SpellKits data & missed list
     var kitsKey = null;
     var kitsArr = null;
     for (var i = 0; i < localStorage.length; i++) {
@@ -91,7 +139,6 @@
       return;
     }
 
-    // Normalize & deduplicate words
     var seen = {};
     var cleanWords = [];
     rawMissed.forEach(function (item) {
@@ -105,7 +152,7 @@
 
     var prefix = prompt(
       'Enter a kit name prefix for your ' + cleanWords.length + ' missed words\n' +
-      '(They will be split into 50-word kits named <prefix>_missed_1, <prefix>_missed_2, etc.):',
+      '(Creates <prefix>_missed_1, <prefix>_missed_2, etc. in 50-word kits):',
       'wotc'
     );
     if (!prefix) return;
@@ -123,7 +170,6 @@
       });
     }
 
-    // Save into SK.kits and localStorage
     if (Array.isArray(SK.kits)) {
       SK.kits = newKits.concat(SK.kits);
     }
@@ -144,15 +190,13 @@
     location.reload();
   }
 
-  /* ---------- 3. Inject UI Controls & Auto-Advance Observer ---------- */
-  var lastAdvancedIndex = -1;
+  /* ---------- 3. Inject Toggle & Auto-Advance Observer ---------- */
+  var handledIndex = -1;
+  var advanceTimer = null;
 
   function syncUI() {
-    // 1. Practice View: Speed Triage Toggle + Miss & Next button
     var speakBtn = document.getElementById('speakBtn');
     if (speakBtn && speakBtn.parentElement && !document.getElementById('triageToggleBtn')) {
-      var bar = speakBtn.parentElement;
-
       var toggle = document.createElement('button');
       toggle.type = 'button';
       toggle.id = 'triageToggleBtn';
@@ -161,73 +205,59 @@
       toggle.onclick = function () {
         triageOn = !triageOn;
         try { localStorage.setItem('sk_speed_triage', triageOn ? '1' : '0'); } catch (e) {}
-        updateTriageButtons();
+        updateTriageToggle();
       };
-      bar.appendChild(toggle);
-
-      var missBtn = document.createElement('button');
-      missBtn.type = 'button';
-      missBtn.id = 'triageMissBtn';
-      missBtn.className = 'btn';
-      missBtn.textContent = '⚡ Miss & Next (Alt+X)';
-      missBtn.title = 'Immediately mark unfamiliar word missed and jump to next word';
-      missBtn.style.cssText = 'margin-left:6px;background:#fef2f2;color:#b91c1c;border:1px solid #fecaca;';
-      missBtn.onclick = triggerInstantMiss;
-      bar.appendChild(missBtn);
-
-      updateTriageButtons();
+      speakBtn.parentElement.appendChild(toggle);
+      updateTriageToggle();
     }
 
-    // 2. Dashboard / Missed View: Split Missed into 50-Word Kits button
     if (!document.getElementById('splitMissedBtn')) {
-      var headings = document.querySelectorAll('h1, h2, h3, .section-head, .dash-head');
+      var headings = document.querySelectorAll('h1, h2, h3, .section-head, .dash-head, .side-label');
       for (var i = 0; i < headings.length; i++) {
         var txt = (headings[i].textContent || '').trim();
-        if (/^(your kits|my kits|missed words|kits)/i.test(txt)) {
+        if (/^(your kits|my kits|missed words|kits)$/i.test(txt)) {
           var splitBtn = document.createElement('button');
           splitBtn.type = 'button';
           splitBtn.id = 'splitMissedBtn';
           splitBtn.className = 'btn';
-          splitBtn.textContent = '✂️ Split Missed into 50-Word Kits';
-          splitBtn.style.cssText = 'margin-left:10px;font-size:0.85rem;padding:5px 10px;';
+          splitBtn.textContent = '✂️ Split Missed (50/kit)';
+          splitBtn.title = 'Split all missed words into 50-word kits';
+          splitBtn.style.cssText = 'display:block;width:100%;margin:6px 0 8px;font-size:0.78rem;padding:5px 8px;text-align:center;';
           splitBtn.onclick = splitMissedIntoKits;
-          headings[i].appendChild(splitBtn);
+          headings[i].insertAdjacentElement('afterend', splitBtn);
           break;
         }
       }
     }
 
-    // 3. Auto-advance immediately when answered correctly in Speed Triage mode
-    if (triageOn && SK.P && SK.view === 'practice' && SK.P.stage === 'checked' && lastAdvancedIndex !== SK.P.i) {
+    // Speed Triage auto-advance logic
+    if (triageOn && SK.P && SK.view === 'practice' && SK.P.stage === 'checked' && handledIndex !== SK.P.i) {
+      handledIndex = SK.P.i;
+      clearTimeout(advanceTimer);
+
       var banner = document.querySelector('.result.ok, .feedback.ok, [data-result="ok"]');
       var pageText = document.body.innerText || '';
       var isCorrect = !!banner || /\bCorrect!\b/i.test(pageText);
+
       if (isCorrect) {
-        lastAdvancedIndex = SK.P.i;
-        setTimeout(function () {
-          if (SK.P && SK.P.stage === 'checked') {
-            var nextBtn = document.getElementById('nextBtn') || document.querySelector('[data-act="next"]');
-            if (nextBtn) nextBtn.click();
-          }
-        }, 350);
+        // Right answer: chime plays, immediately jump to next word (skipping the Correct screen)
+        advanceTimer = setTimeout(clickNextWord, 40);
+      } else {
+        // Wrong answer (or keysmash): show the Wrong screen + correct spelling for 1 second, then advance
+        advanceTimer = setTimeout(clickNextWord, 1000);
       }
     } else if (SK.P && SK.P.stage === 'asking') {
-      lastAdvancedIndex = -1;
+      handledIndex = -1;
     }
   }
 
-  function updateTriageButtons() {
+  function updateTriageToggle() {
     var toggle = document.getElementById('triageToggleBtn');
-    var missBtn = document.getElementById('triageMissBtn');
-    if (toggle) {
-      toggle.textContent = triageOn ? '⚡ Speed Triage: ON' : '⚡ Speed Triage: OFF';
-      toggle.style.background = triageOn ? '#fef3c7' : '';
-      toggle.style.color = triageOn ? '#92400e' : '';
-      toggle.style.border = triageOn ? '1px solid #f59e0b' : '';
-    }
-    if (missBtn) {
-      missBtn.style.display = triageOn ? 'inline-flex' : 'none';
-    }
+    if (!toggle) return;
+    toggle.textContent = triageOn ? '⚡ Speed Triage: ON' : '⚡ Speed Triage: OFF';
+    toggle.style.background = triageOn ? '#fef3c7' : '';
+    toggle.style.color = triageOn ? '#92400e' : '';
+    toggle.style.border = triageOn ? '1px solid #f59e0b' : '';
   }
 
   var observer = new MutationObserver(syncUI);
