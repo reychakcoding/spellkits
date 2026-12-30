@@ -1,4 +1,4 @@
-/* Local Dictionary + WOTC Auto-Definitions + Native Wrong Card Fix + Speed Triage + Done Counter + Split Missed */
+/* WOTC Auto-Definitions (Offline + Wiktionary + Datamuse) + Native Wrong Card Fix + Speed Triage + Done Counter */
 (function () {
   'use strict';
 
@@ -7,7 +7,7 @@
   try { triageOn = localStorage.getItem('sk_speed_triage') === '1'; } catch (e) {}
 
   var lastSpokenWord = '';
-  var DEF_CACHE_KEY = 'sk_wotc_defs_v3';
+  var DEF_CACHE_KEY = 'sk_wotc_defs_v4';
   var defCache = {};
   try { defCache = JSON.parse(localStorage.getItem(DEF_CACHE_KEY) || '{}') || {}; } catch (e) {}
   var inFlight = {};
@@ -25,7 +25,7 @@
     return null;
   }
 
-  /* ---------- 0. Local Dictionary + CORS-Safe Multi-Source Lookup ---------- */
+  /* ---------- 0. Intercept ALL Dictionary Requests Before app.js Runs ---------- */
   var origFetch = window.fetch;
 
   function fetchWithTimeout(url, ms) {
@@ -109,31 +109,31 @@
     var word = String(rawWord || '').trim().toLowerCase();
     if (!word) return Promise.resolve(null);
 
-    // 1. Check dict-local.js and localStorage cache first (0ms offline!)
     var cached = getLocalEntry(word);
     if (cached) return Promise.resolve(cached);
-
     if (inFlight[word]) return inFlight[word];
 
-    var dUrl = 'https://' + ['api', 'dictionaryapi', 'dev'].join('.') +
-      ['', 'api', 'v2', 'entries', 'en', encodeURIComponent(word)].join('/');
+    // CORS-safe Wiktionary Action API (origin=*) + Datamuse fallback (skips blocked dictionaryapi.dev!)
     var wikiApiUrl = 'https://' + ['en', 'wiktionary', 'org'].join('.') +
       '/w/api.php?action=query&prop=extracts&explaintext=1&format=json&origin=*&titles=' + encodeURIComponent(word);
     var dmUrl = 'https://' + ['api', 'datamuse', 'com'].join('.') +
       '/words?sp=' + encodeURIComponent(word) + '&md=dp&max=1';
 
-    inFlight[word] = fetchWithTimeout(dUrl, 2000)
-      .then(function (data) {
-        if (Array.isArray(data) && data[0] && Array.isArray(data[0].meanings) && data[0].meanings.length) {
-          var m0 = data[0].meanings[0];
-          var d0 = (m0.definitions && m0.definitions[0]) || {};
-          if (d0.definition) {
+    inFlight[word] = fetchWithTimeout(wikiApiUrl, 2500)
+      .then(function (wjson) {
+        var pages = wjson && wjson.query && wjson.query.pages;
+        if (!pages) return null;
+        var pageKeys = Object.keys(pages);
+        for (var i = 0; i < pageKeys.length; i++) {
+          var ext = pages[pageKeys[i]] && pages[pageKeys[i]].extract;
+          var parsed = parseWiktionaryExtract(ext);
+          if (parsed && parsed.definition) {
             return {
               word: word,
-              pos: m0.partOfSpeech || '',
-              origin: data[0].origin || '',
-              definition: d0.definition,
-              sentence: d0.example || ''
+              pos: parsed.pos || '',
+              origin: '',
+              definition: parsed.definition,
+              sentence: ''
             };
           }
         }
@@ -141,29 +141,7 @@
       })
       .then(function (res) {
         if (res) return res;
-        return fetchWithTimeout(wikiApiUrl, 2500).then(function (wjson) {
-          var pages = wjson && wjson.query && wjson.query.pages;
-          if (!pages) return null;
-          var pageKeys = Object.keys(pages);
-          for (var i = 0; i < pageKeys.length; i++) {
-            var ext = pages[pageKeys[i]] && pages[pageKeys[i]].extract;
-            var parsed = parseWiktionaryExtract(ext);
-            if (parsed && parsed.definition) {
-              return {
-                word: word,
-                pos: parsed.pos || '',
-                origin: '',
-                definition: parsed.definition,
-                sentence: ''
-              };
-            }
-          }
-          return null;
-        });
-      })
-      .then(function (res) {
-        if (res) return res;
-        return fetchWithTimeout(dmUrl, 2000).then(function (dm) {
+        return fetchWithTimeout(dmUrl, 2200).then(function (dm) {
           if (Array.isArray(dm) && dm[0] && Array.isArray(dm[0].defs) && dm[0].defs.length) {
             var parts = dm[0].defs[0].split('\t');
             return {
@@ -187,6 +165,121 @@
       });
 
     return inFlight[word];
+  }
+
+  /* ---------- 1. Hydrate window.SK_LIBRARY for All WOTC Kits ---------- */
+  function hydrateWotcLibrary() {
+    var lib = window.SK_LIBRARY;
+    if (!Array.isArray(lib)) return;
+    lib.forEach(function (kit) {
+      if (!kit || !/\bWOTC\b|Words of the Champions/i.test(kit.name || '')) return;
+      if (!Array.isArray(kit.words)) return;
+      kit.words = kit.words.map(function (item) {
+        var wStr = typeof item === 'string' ? item : (item && item.word);
+        if (!wStr) return item;
+        var entry = getLocalEntry(wStr);
+        if (!entry) return item;
+        if (typeof item === 'string') {
+          return {
+            word: item,
+            pos: entry.pos || '',
+            origin: entry.origin || '',
+            definition: entry.definition || '',
+            sentence: entry.sentence || ''
+          };
+        }
+        return Object.assign({}, item, {
+          pos: item.pos || entry.pos || '',
+          origin: item.origin || entry.origin || '',
+          definition: item.definition || entry.definition || '',
+          sentence: item.sentence || entry.sentence || ''
+        });
+      });
+    });
+  }
+  hydrateWotcLibrary();
+
+  /* ---------- Batch Cache All WOTC Words (Saves Offline + Optional dict-local.js Download) ---------- */
+  var batchRunning = false;
+  function batchCacheAllWotc(btn) {
+    if (batchRunning) return;
+    var lib = window.SK_LIBRARY || [];
+    var allWords = [];
+    var seen = {};
+    lib.forEach(function (kit) {
+      if (!kit || !/\bWOTC\b|Words of the Champions/i.test(kit.name || '')) return;
+      (kit.words || []).forEach(function (item) {
+        var w = typeof item === 'string' ? item : (item && item.word);
+        var key = String(w || '').trim().toLowerCase();
+        if (key && !seen[key]) {
+          seen[key] = true;
+          allWords.push(key);
+        }
+      });
+    });
+
+    if (!allWords.length) {
+      alert('No WOTC words found in SK_LIBRARY.');
+      return;
+    }
+
+    var missing = allWords.filter(function (w) { return !getLocalEntry(w); });
+    if (!missing.length) {
+      hydrateWotcLibrary();
+      if (confirm('All ' + allWords.length + ' WOTC definitions are already cached! Download full dict-local.js file to commit to GitHub?')) {
+        downloadDictLocalFile(allWords);
+      }
+      return;
+    }
+
+    batchRunning = true;
+    var done = 0;
+    var total = missing.length;
+    var idx = 0;
+
+    function nextWorker() {
+      if (idx >= total) return Promise.resolve();
+      var w = missing[idx++];
+      return fetchWordEntry(w).then(function () {
+        done++;
+        if (btn) btn.textContent = '⏳ Caching WOTC: ' + done + '/' + total;
+        return nextWorker();
+      });
+    }
+
+    // Run 6 concurrent requests so 750 words finish in ~12 seconds
+    var workers = [];
+    for (var k = 0; k < 6; k++) workers.push(nextWorker());
+
+    Promise.all(workers).then(function () {
+      batchRunning = false;
+      hydrateWotcLibrary();
+      if (btn) btn.textContent = '✅ WOTC Defs Ready (' + allWords.length + ')';
+      if (confirm('Finished caching all ' + allWords.length + ' WOTC definitions! Download dict-local.js so you can commit it permanently to your repo?')) {
+        downloadDictLocalFile(allWords);
+      }
+    });
+  }
+
+  function downloadDictLocalFile(allWords) {
+    var out = {};
+    allWords.forEach(function (w) {
+      var e = getLocalEntry(w);
+      if (e && e.definition) {
+        out[w] = {
+          pos: e.pos || '',
+          origin: e.origin || '',
+          definition: e.definition || '',
+          sentence: e.sentence || ''
+        };
+      }
+    });
+    var content = '/* Complete Offline WOTC Dictionary for SpellKits */\nwindow.SK_LOCAL_DICT = ' + JSON.stringify(out, null, 2) + ';\n';
+    var blob = new Blob([content], { type: 'application/javascript' });
+    var a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = 'dict-local.js';
+    a.click();
   }
 
   /* ---------- Direct Handler for "Fill in" & "Fill in missing details" Buttons ---------- */
@@ -226,7 +319,6 @@
     if (!btn) return;
     var label = (btn.textContent || '').trim();
 
-    // 1. Single-row "Fill in" button in Kit Editor
     if (/^fill in$/i.test(label)) {
       var row = btn.closest('tr, .word-row, .editor-row, li, div');
       if (!row) return;
@@ -240,7 +332,6 @@
       });
     }
 
-    // 2. Bulk "Fill in missing details" button in Kit Editor
     if (/^fill in missing details$/i.test(label)) {
       var rows = document.querySelectorAll('tr, .word-row, .editor-row');
       rows.forEach(function (r) {
@@ -255,7 +346,7 @@
     }
   }, true);
 
-  /* ---------- 1. Auto-Enrich WOTC Words Only (Leave CWL Word-Only) ---------- */
+  /* ---------- Auto-Enrich WOTC Active Word & CLUES Box ---------- */
   function isWotcSession() {
     var P = SK.P;
     var kitObj = P && (P.kit || (Array.isArray(SK.kits) && P.kitId ? SK.kits.find(function (k) { return k.id === P.kitId; }) : null));
@@ -323,6 +414,7 @@
           box.style.cssText = 'color:#e2e8f0;font-size:0.92rem;line-height:1.45;';
           box.innerHTML =
             (entry.pos ? '<span style="color:#93c5fd;font-weight:700;text-transform:uppercase;font-size:0.76rem;margin-right:6px;">' + escHtml(entry.pos) + '</span>' : '') +
+            (entry.origin ? '<span style="color:#fcd34d;font-size:0.76rem;margin-right:8px;">[' + escHtml(entry.origin) + ']</span>' : '') +
             '<span>' + escHtml(entry.definition) + '</span>' +
             (entry.sentence ? '<div style="color:#94a3b8;font-style:italic;margin-top:4px;">“' + escHtml(entry.sentence) + '”</div>' : '');
           clueCells[c].innerHTML = '';
@@ -380,7 +472,7 @@
 
     var items = document.querySelectorAll('[data-kit-id], [data-id], .kit-item, .kit-row, .side-item, aside button, aside li, nav button, nav li');
     items.forEach(function (el) {
-      if (el.closest('#splitMissedBtn') || el.id === 'splitMissedBtn') return;
+      if (el.closest('#splitMissedBtn') || el.id === 'splitMissedBtn' || el.id === 'cacheWotcBtn') return;
       var rawId = el.getAttribute('data-kit-id') || el.getAttribute('data-id') || '';
       var labelEl = el.querySelector('.kit-name, .name, strong, span') || el;
       var rawText = (labelEl.textContent || el.textContent || '').replace(/Done\s*\d+x/gi, '').trim();
@@ -427,8 +519,9 @@
   }
 
   /* ---------- 3. Speed Triage ---------- */
-  var origSpeak = SK.speak;
-  if (typeof origSpeak === 'function') {
+  function hookSpeak() {
+    if (typeof SK.speak !== 'function' || SK.speak._triageWrapped) return;
+    var origSpeak = SK.speak;
     SK.speak = function (parts, onDone, rateOverride) {
       var list = Array.isArray(parts) ? parts : [String(parts || '')];
       if (list[0] && !/^(Part of speech|Language of origin|Definition|Sentence|No )/i.test(list[0])) {
@@ -440,6 +533,7 @@
       }
       return origSpeak.apply(this, arguments);
     };
+    SK.speak._triageWrapped = true;
   }
 
   function normWord(s) {
@@ -595,6 +689,8 @@
   var advanceTimer = null;
 
   function syncUI() {
+    hookSpeak();
+    hydrateWotcLibrary();
     ensureNativeResultVisible();
 
     var speakBtn = document.getElementById('speakBtn');
@@ -624,9 +720,19 @@
           splitBtn.className = 'btn';
           splitBtn.textContent = '✂️ Split Missed (50/kit)';
           splitBtn.title = 'Split all missed words into 50-word kits';
-          splitBtn.style.cssText = 'display:block;width:100%;margin:6px 0 8px;font-size:0.78rem;padding:5px 8px;text-align:center;';
+          splitBtn.style.cssText = 'display:block;width:100%;margin:6px 0 4px;font-size:0.78rem;padding:5px 8px;text-align:center;';
           splitBtn.onclick = splitMissedIntoKits;
           headings[i].insertAdjacentElement('afterend', splitBtn);
+
+          var cacheBtn = document.createElement('button');
+          cacheBtn.type = 'button';
+          cacheBtn.id = 'cacheWotcBtn';
+          cacheBtn.className = 'btn';
+          cacheBtn.textContent = '📥 Cache All WOTC Defs';
+          cacheBtn.title = 'Fetch & save definitions for the entire WOTC list';
+          cacheBtn.style.cssText = 'display:block;width:100%;margin:0 0 8px;font-size:0.78rem;padding:5px 8px;text-align:center;';
+          cacheBtn.onclick = function () { batchCacheAllWotc(cacheBtn); };
+          splitBtn.insertAdjacentElement('afterend', cacheBtn);
           break;
         }
       }
