@@ -1,4 +1,4 @@
-/* WOTC Auto-Definitions + Speed Triage Mode + Kit Completion Counter + Split Missed (50/kit) */
+/* WOTC Auto-Definitions + Guaranteed Wrong Screen + Speed Triage + Kit Done Counter + Split Missed */
 (function () {
   'use strict';
 
@@ -7,7 +7,7 @@
   try { triageOn = localStorage.getItem('sk_speed_triage') === '1'; } catch (e) {}
 
   var lastSpokenWord = '';
-  var DEF_CACHE_KEY = 'sk_wotc_defs_v1';
+  var DEF_CACHE_KEY = 'sk_wotc_defs_v2';
   var defCache = {};
   try { defCache = JSON.parse(localStorage.getItem(DEF_CACHE_KEY) || '{}') || {}; } catch (e) {}
   var inFlight = {};
@@ -16,8 +16,32 @@
     try { localStorage.setItem(DEF_CACHE_KEY, JSON.stringify(defCache)); } catch (e) {}
   }
 
-  /* ---------- 0. Multi-Source Dictionary Lookup (dictionaryapi.dev -> Wiktionary -> Datamuse) ---------- */
+  /* ---------- 0. Fast Non-Blocking Multi-Source Dictionary Lookup ---------- */
   var origFetch = window.fetch;
+
+  function fetchWithTimeout(url, ms) {
+    return new Promise(function (resolve) {
+      var done = false;
+      var timer = setTimeout(function () {
+        if (!done) { done = true; resolve(null); }
+      }, ms || 2200);
+
+      origFetch(url)
+        .then(function (r) {
+          if (done) return;
+          done = true;
+          clearTimeout(timer);
+          resolve(r && r.ok ? r.json() : null);
+        })
+        .catch(function () {
+          if (done) return;
+          done = true;
+          clearTimeout(timer);
+          resolve(null);
+        });
+    });
+  }
+
   if (typeof origFetch === 'function') {
     window.fetch = function (input, init) {
       var url = typeof input === 'string' ? input : (input && input.url) || '';
@@ -62,9 +86,10 @@
       ['', 'api', 'rest_v1', 'page', 'definition', encodeURIComponent(word)].join('/');
     var dmUrl = 'https://' + ['api', 'datamuse', 'com'].join('.') +
       '/words?sp=' + encodeURIComponent(word) + '&md=dp&max=1';
+    var ddgUrl = 'https://' + ['api', 'duckduckgo', 'com'].join('.') +
+      '/?q=define+' + encodeURIComponent(word) + '&format=json&no_html=1';
 
-    inFlight[word] = origFetch(dUrl)
-      .then(function (r) { return r.ok ? r.json() : null; })
+    inFlight[word] = fetchWithTimeout(dUrl, 2000)
       .then(function (data) {
         if (Array.isArray(data) && data[0] && Array.isArray(data[0].meanings) && data[0].meanings.length) {
           var m0 = data[0].meanings[0];
@@ -81,51 +106,59 @@
         }
         return null;
       })
-      .catch(function () { return null; })
       .then(function (res) {
         if (res) return res;
-        return origFetch(wUrl)
-          .then(function (r) { return r.ok ? r.json() : null; })
-          .then(function (wdata) {
-            var en = wdata && wdata.en;
-            if (Array.isArray(en) && en[0] && Array.isArray(en[0].definitions) && en[0].definitions.length) {
-              var wd = en[0].definitions[0];
-              var defTxt = stripHtml(wd.definition);
-              var exTxt = '';
-              if (Array.isArray(wd.examples) && wd.examples.length) exTxt = stripHtml(wd.examples[0]);
-              else if (Array.isArray(wd.parsedExamples) && wd.parsedExamples.length) exTxt = stripHtml(wd.parsedExamples[0].example);
-              if (defTxt) {
-                return {
-                  word: word,
-                  pos: (en[0].partOfSpeech || '').toLowerCase(),
-                  origin: '',
-                  definition: defTxt,
-                  sentence: exTxt
-                };
-              }
+        return fetchWithTimeout(wUrl, 2000).then(function (wdata) {
+          var en = wdata && wdata.en;
+          if (Array.isArray(en) && en[0] && Array.isArray(en[0].definitions) && en[0].definitions.length) {
+            var wd = en[0].definitions[0];
+            var defTxt = stripHtml(wd.definition);
+            var exTxt = '';
+            if (Array.isArray(wd.examples) && wd.examples.length) exTxt = stripHtml(wd.examples[0]);
+            else if (Array.isArray(wd.parsedExamples) && wd.parsedExamples.length) exTxt = stripHtml(wd.parsedExamples[0].example);
+            if (defTxt) {
+              return {
+                word: word,
+                pos: (en[0].partOfSpeech || '').toLowerCase(),
+                origin: '',
+                definition: defTxt,
+                sentence: exTxt
+              };
             }
-            return null;
-          })
-          .catch(function () { return null; });
+          }
+          return null;
+        });
       })
       .then(function (res) {
         if (res) return res;
-        return origFetch(dmUrl)
-          .then(function (r) { return r.ok ? r.json() : null; })
-          .then(function (dm) {
-            if (Array.isArray(dm) && dm[0] && Array.isArray(dm[0].defs) && dm[0].defs.length) {
-              var parts = dm[0].defs[0].split('\t');
-              return {
-                word: word,
-                pos: parts[0] || '',
-                origin: '',
-                definition: parts[1] || parts[0] || '',
-                sentence: ''
-              };
-            }
-            return null;
-          })
-          .catch(function () { return null; });
+        return fetchWithTimeout(dmUrl, 2000).then(function (dm) {
+          if (Array.isArray(dm) && dm[0] && Array.isArray(dm[0].defs) && dm[0].defs.length) {
+            var parts = dm[0].defs[0].split('\t');
+            return {
+              word: word,
+              pos: parts[0] || '',
+              origin: '',
+              definition: parts[1] || parts[0] || '',
+              sentence: ''
+            };
+          }
+          return null;
+        });
+      })
+      .then(function (res) {
+        if (res) return res;
+        return fetchWithTimeout(ddgUrl, 2000).then(function (ddg) {
+          if (ddg && ddg.AbstractText) {
+            return {
+              word: word,
+              pos: '',
+              origin: '',
+              definition: ddg.AbstractText,
+              sentence: ''
+            };
+          }
+          return null;
+        });
       })
       .then(function (finalEntry) {
         delete inFlight[word];
@@ -167,8 +200,7 @@
     var wStr = typeof curItem === 'string' ? curItem : (curItem && curItem.word) || lastSpokenWord;
     if (!wStr) return;
 
-    // Pre-fetch current word + next 4 WOTC words in background
-    for (var offset = 0; offset < 5; offset++) {
+    for (var offset = 0; offset < 4; offset++) {
       var future = pool[idx + offset];
       var fw = typeof future === 'string' ? future : (future && future.word);
       if (fw) fetchWordEntry(fw);
@@ -181,7 +213,6 @@
       if (!entry || !entry.definition) return;
       lastEnrichedWord = key;
 
-      // Upgrade string item in pool to full object so app.js clue buttons also speak it!
       if (typeof pool[idx] === 'string') {
         pool[idx] = {
           word: pool[idx],
@@ -196,7 +227,6 @@
         if (!pool[idx].sentence && entry.sentence) pool[idx].sentence = entry.sentence;
       }
 
-      // Render clues directly into the CLUES row if it says "No details yet."
       var clueCells = document.querySelectorAll('div, td, p, span');
       for (var c = 0; c < clueCells.length; c++) {
         if ((clueCells[c].textContent || '').trim() === 'No details yet.') {
@@ -308,7 +338,7 @@
     });
   }
 
-  /* ---------- 3. Speed Triage & Wrong Diff Card ---------- */
+  /* ---------- 3. Speed Triage & Guaranteed Wrong Screen ---------- */
   var origSpeak = SK.speak;
   if (typeof origSpeak === 'function') {
     SK.speak = function (parts, onDone, rateOverride) {
@@ -334,13 +364,11 @@
     var P = SK.P;
     if (P) {
       var idx = typeof P.i === 'number' ? P.i : 0;
-      var pools = [P.words, P.queue, P.list, P.items, P.deck, P.cards, P.kit && P.kit.words];
-      for (var p = 0; p < pools.length; p++) {
-        if (Array.isArray(pools[p]) && pools[p][idx]) {
-          var item = pools[p][idx];
-          var w = typeof item === 'string' ? item : (item && item.word);
-          if (w) return w;
-        }
+      var pool = getActivePool();
+      if (pool[idx]) {
+        var item = pool[idx];
+        var w = typeof item === 'string' ? item : (item && item.word);
+        if (w) return w;
       }
       if (P.cur && (typeof P.cur === 'string' || P.cur.word)) {
         return typeof P.cur === 'string' ? P.cur : P.cur.word;
@@ -402,11 +430,31 @@
       }
     }
 
-    return '<div id="skWrongDiff" style="margin-top:12px;padding:10px 14px;border-radius:10px;background:#261419;border:1px solid #991b1b;font-family:monospace;font-size:1.1rem;line-height:1.55;">' +
-      '<div style="font-family:sans-serif;font-size:0.82rem;font-weight:700;color:#fca5a5;margin-bottom:4px;">✗ Incorrect</div>' +
-      '<div><strong style="font-family:sans-serif;font-size:0.78rem;color:#fda4af;">YOURS:</strong> ' + (typedHtml || '<em style="color:#fda4af;">(blank)</em>') + '</div>' +
-      '<div><strong style="font-family:sans-serif;font-size:0.78rem;color:#86efac;">RIGHT:</strong> ' + rightHtml + '</div>' +
+    return '<div id="skWrongDiff" style="display:block;width:100%;box-sizing:border-box;margin:14px 0 6px;padding:12px 16px;border-radius:10px;background:#261419;border:1px solid #dc2626;font-family:monospace;font-size:1.15rem;line-height:1.6;">' +
+      '<div style="font-family:sans-serif;font-size:0.85rem;font-weight:700;color:#fca5a5;margin-bottom:4px;">✗ Wrong — check the spelling:</div>' +
+      '<div><strong style="font-family:sans-serif;font-size:0.8rem;color:#fda4af;">YOURS:</strong> ' + (typedHtml || '<em style="color:#fda4af;">(blank)</em>') + '</div>' +
+      '<div><strong style="font-family:sans-serif;font-size:0.8rem;color:#86efac;">RIGHT:</strong> ' + rightHtml + '</div>' +
       '</div>';
+  }
+
+  function showWrongCardNow(userGuess, targetWord) {
+    if (!targetWord || document.getElementById('skWrongDiff')) return;
+    var diffHtml = buildLetterDiffHtml(userGuess, targetWord);
+    if (!diffHtml) return;
+
+    // Place right below the "Auto-submit after speaking" row inside the main practice card!
+    var autoCb = document.querySelector('input[type="checkbox"]');
+    var autoRow = autoCb ? (autoCb.closest('label') || autoCb.parentElement) : null;
+    if (autoRow && autoRow.parentElement) {
+      autoRow.insertAdjacentHTML('afterend', diffHtml);
+      return;
+    }
+
+    var inp = document.getElementById('answer');
+    var form = inp && (inp.closest('form') || inp.parentElement);
+    if (form) {
+      form.insertAdjacentHTML('afterend', diffHtml);
+    }
   }
 
   /* ---------- 4. Split Missed Words into 50-Word Kits ---------- */
@@ -511,6 +559,14 @@
   var advanceTimer = null;
 
   function syncUI() {
+    // Hide the "Could not reach online dictionaries" warning banner if app.js shows it
+    var allDivs = document.querySelectorAll('div, p, span');
+    for (var d = 0; d < allDivs.length; d++) {
+      if ((allDivs[d].textContent || '').trim() === 'Could not reach online dictionaries. Check your connection.') {
+        allDivs[d].style.display = 'none';
+      }
+    }
+
     var speakBtn = document.getElementById('speakBtn');
     if (speakBtn && speakBtn.parentElement && !document.getElementById('triageToggleBtn')) {
       var toggle = document.createElement('button');
@@ -581,15 +637,8 @@
     var hasCorrectHeading = lines.indexOf('Correct') !== -1 || lines.indexOf('Correct!') !== -1;
     var isCorrect = targetWord ? (normWord(userGuess) === normWord(targetWord)) : hasCorrectHeading;
 
-    if (!isCorrect && targetWord && !document.getElementById('skWrongDiff')) {
-      var diffHtml = buildLetterDiffHtml(userGuess, targetWord);
-      var playbackEl = Array.prototype.find.call(document.querySelectorAll('summary, button, div'), function (el) {
-        return /^Playback settings$/i.test((el.textContent || '').trim());
-      });
-      var anchor = (playbackEl && playbackEl.parentElement) || nextBtn.closest('form') || nextBtn.parentElement;
-      if (diffHtml && anchor) {
-        anchor.insertAdjacentHTML('beforebegin', diffHtml);
-      }
+    if (!isCorrect && targetWord) {
+      showWrongCardNow(userGuess, targetWord);
     }
 
     if (!triageOn) return;
