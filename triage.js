@@ -1,10 +1,21 @@
-/* Speed Triage Mode (Zero-Flash Correct + 1s Wrong Flash) + Split Missed (50/kit) + Wiktionary Fallback */
+/* Speed Triage Mode (Zero-Frame Correct + 1s Wrong Flash) + Split Missed (50/kit) + Wiktionary Fallback */
 (function () {
   'use strict';
 
   var SK = window.SK = window.SK || {};
   var triageOn = false;
   try { triageOn = localStorage.getItem('sk_speed_triage') === '1'; } catch (e) {}
+
+  // Inject CSS rule to suppress any green "Correct" result card while Speed Triage is active
+  var style = document.createElement('style');
+  style.textContent =
+    'body.sk-triage-on .res.ok, body.sk-triage-on .result.ok, body.sk-triage-on .feedback.ok, body.sk-triage-on [data-result="ok"] { display: none !important; }';
+  (document.head || document.documentElement).appendChild(style);
+
+  function applyBodyFlag() {
+    if (document.body) document.body.classList.toggle('sk-triage-on', triageOn);
+  }
+  applyBodyFlag();
 
   /* ---------- 0. Wiktionary Definition Fallback ---------- */
   var origFetch = window.fetch;
@@ -68,7 +79,7 @@
       });
   }
 
-  /* ---------- 1. Speed Triage: Word-Only Fast Audio + Zero-Frame Correct Skip + 1s Wrong Flash ---------- */
+  /* ---------- 1. Speed Triage: Word-Only Fast Audio + Capture-Phase Zero-Frame Skip ---------- */
   var origSpeak = SK.speak;
   if (typeof origSpeak === 'function') {
     SK.speak = function (parts, onDone, rateOverride) {
@@ -102,8 +113,51 @@
     }
   }
 
-  // Wrap SK.submitAnswer so correct answers in Speed Triage advance synchronously before the Correct screen ever renders!
   var wrongTimer = null;
+  var handledIndex = -1;
+
+  function handleSubmissionTransition() {
+    if (!triageOn || !SK.P || SK.view !== 'practice') return;
+    var P = SK.P;
+    if (P.stage !== 'asking') return;
+    var inp = document.getElementById('answer');
+    var targetWord = (P.list && P.list[P.i] && P.list[P.i].word) || '';
+    var userGuess = inp ? inp.value : '';
+    var willBeCorrect = targetWord && normWord(userGuess) === normWord(targetWord);
+
+    // Run right after app.js's synchronous submit handler finishes in the same event turn
+    Promise.resolve().then(function () {
+      if (!triageOn || !SK.P || SK.P.stage !== 'checked') return;
+      handledIndex = SK.P.i;
+      clearTimeout(wrongTimer);
+      if (willBeCorrect) {
+        clickNextWord();
+      } else {
+        wrongTimer = setTimeout(clickNextWord, 1000);
+      }
+    });
+  }
+
+  // Capture-phase listeners catch Enter / Submit / Check button BEFORE app.js runs!
+  document.addEventListener('submit', function () {
+    handleSubmissionTransition();
+  }, true);
+
+  document.addEventListener('keydown', function (e) {
+    if (e.key === 'Enter' && document.activeElement && document.activeElement.id === 'answer') {
+      handleSubmissionTransition();
+    }
+  }, true);
+
+  document.addEventListener('click', function (e) {
+    var btn = e.target && e.target.closest('button');
+    if (!btn) return;
+    if (btn.id === 'checkBtn' || btn.type === 'submit' || /^check\b/i.test((btn.textContent || '').trim())) {
+      handleSubmissionTransition();
+    }
+  }, true);
+
+  // Also wrap SK.submitAnswer for voice-triggered "done" submissions
   function hookSubmitAnswer() {
     if (typeof SK.submitAnswer !== 'function' || SK.submitAnswer._triageHooked) return;
     var origSubmit = SK.submitAnswer;
@@ -118,12 +172,11 @@
       var res = origSubmit.apply(this, arguments);
 
       if (triageOn && SK.P && SK.P.stage === 'checked') {
+        handledIndex = SK.P.i;
         clearTimeout(wrongTimer);
         if (willBeCorrect) {
-          // Synchronous advance: chime plays, zero "Correct" screen flash!
           clickNextWord();
         } else {
-          // Wrong answer / keysmash: show the Wrong screen for exactly 1 second, then advance
           wrongTimer = setTimeout(clickNextWord, 1000);
         }
       }
@@ -230,9 +283,8 @@
   }
 
   /* ---------- 3. Inject Toggle & Fallback Observer ---------- */
-  var handledIndex = -1;
-
   function syncUI() {
+    applyBodyFlag();
     hookSubmitAnswer();
 
     var speakBtn = document.getElementById('speakBtn');
@@ -245,6 +297,7 @@
       toggle.onclick = function () {
         triageOn = !triageOn;
         try { localStorage.setItem('sk_speed_triage', triageOn ? '1' : '0'); } catch (e) {}
+        applyBodyFlag();
         updateTriageToggle();
       };
       speakBtn.parentElement.appendChild(toggle);
@@ -270,7 +323,6 @@
       }
     }
 
-    // Backup check in case form submission bypassed SK.submitAnswer directly
     if (triageOn && SK.P && SK.view === 'practice' && SK.P.stage === 'checked' && handledIndex !== SK.P.i) {
       handledIndex = SK.P.i;
       clearTimeout(wrongTimer);
