@@ -1,21 +1,10 @@
-/* Speed Triage Mode (Zero-Frame Correct + 1s Wrong Flash) + Split Missed (50/kit) + Wiktionary Fallback */
+/* Speed Triage Mode (Zero-Pause Correct + 1s Wrong Flash) + Split Missed (50/kit) + Wiktionary Fallback */
 (function () {
   'use strict';
 
   var SK = window.SK = window.SK || {};
   var triageOn = false;
   try { triageOn = localStorage.getItem('sk_speed_triage') === '1'; } catch (e) {}
-
-  // Inject CSS rule to suppress any green "Correct" result card while Speed Triage is active
-  var style = document.createElement('style');
-  style.textContent =
-    'body.sk-triage-on .res.ok, body.sk-triage-on .result.ok, body.sk-triage-on .feedback.ok, body.sk-triage-on [data-result="ok"] { display: none !important; }';
-  (document.head || document.documentElement).appendChild(style);
-
-  function applyBodyFlag() {
-    if (document.body) document.body.classList.toggle('sk-triage-on', triageOn);
-  }
-  applyBodyFlag();
 
   /* ---------- 0. Wiktionary Definition Fallback ---------- */
   var origFetch = window.fetch;
@@ -79,7 +68,7 @@
       });
   }
 
-  /* ---------- 1. Speed Triage: Word-Only Fast Audio + Capture-Phase Zero-Frame Skip ---------- */
+  /* ---------- 1. Speed Triage: Word-Only Fast Audio + Instant Correct / 1s Wrong Advance ---------- */
   var origSpeak = SK.speak;
   if (typeof origSpeak === 'function') {
     SK.speak = function (parts, onDone, rateOverride) {
@@ -91,98 +80,20 @@
     };
   }
 
-  function normWord(s) {
-    var str = String(s || '').trim().toLowerCase();
-    if (typeof SK.foldMarks === 'function') str = SK.foldMarks(str);
-    return str.replace(/\s+/g, ' ');
+  function findNextWordButton() {
+    var btns = document.querySelectorAll('button');
+    for (var i = 0; i < btns.length; i++) {
+      var label = (btns[i].textContent || '').trim();
+      if (/^(next word|finish|see results)\b/i.test(label) && !btns[i].disabled) {
+        return btns[i];
+      }
+    }
+    return null;
   }
 
   function clickNextWord() {
-    if (!SK.P || SK.P.stage !== 'checked') return;
-    var nextBtn = document.getElementById('nextBtn') || document.querySelector('[data-act="next"]');
-    if (nextBtn) {
-      nextBtn.click();
-      return;
-    }
-    var btns = document.querySelectorAll('button');
-    for (var i = 0; i < btns.length; i++) {
-      if (/^(next|finish|done)\b/i.test((btns[i].textContent || '').trim())) {
-        btns[i].click();
-        return;
-      }
-    }
-  }
-
-  var wrongTimer = null;
-  var handledIndex = -1;
-
-  function handleSubmissionTransition() {
-    if (!triageOn || !SK.P || SK.view !== 'practice') return;
-    var P = SK.P;
-    if (P.stage !== 'asking') return;
-    var inp = document.getElementById('answer');
-    var targetWord = (P.list && P.list[P.i] && P.list[P.i].word) || '';
-    var userGuess = inp ? inp.value : '';
-    var willBeCorrect = targetWord && normWord(userGuess) === normWord(targetWord);
-
-    // Run right after app.js's synchronous submit handler finishes in the same event turn
-    Promise.resolve().then(function () {
-      if (!triageOn || !SK.P || SK.P.stage !== 'checked') return;
-      handledIndex = SK.P.i;
-      clearTimeout(wrongTimer);
-      if (willBeCorrect) {
-        clickNextWord();
-      } else {
-        wrongTimer = setTimeout(clickNextWord, 1000);
-      }
-    });
-  }
-
-  // Capture-phase listeners catch Enter / Submit / Check button BEFORE app.js runs!
-  document.addEventListener('submit', function () {
-    handleSubmissionTransition();
-  }, true);
-
-  document.addEventListener('keydown', function (e) {
-    if (e.key === 'Enter' && document.activeElement && document.activeElement.id === 'answer') {
-      handleSubmissionTransition();
-    }
-  }, true);
-
-  document.addEventListener('click', function (e) {
-    var btn = e.target && e.target.closest('button');
-    if (!btn) return;
-    if (btn.id === 'checkBtn' || btn.type === 'submit' || /^check\b/i.test((btn.textContent || '').trim())) {
-      handleSubmissionTransition();
-    }
-  }, true);
-
-  // Also wrap SK.submitAnswer for voice-triggered "done" submissions
-  function hookSubmitAnswer() {
-    if (typeof SK.submitAnswer !== 'function' || SK.submitAnswer._triageHooked) return;
-    var origSubmit = SK.submitAnswer;
-    SK.submitAnswer = function () {
-      var P = SK.P;
-      var inp = document.getElementById('answer');
-      var targetWord = (P && P.list && P.list[P.i] && P.list[P.i].word) || '';
-      var userGuess = inp ? inp.value : '';
-      var willBeCorrect = triageOn && P && P.stage === 'asking' && targetWord &&
-        normWord(userGuess) === normWord(targetWord);
-
-      var res = origSubmit.apply(this, arguments);
-
-      if (triageOn && SK.P && SK.P.stage === 'checked') {
-        handledIndex = SK.P.i;
-        clearTimeout(wrongTimer);
-        if (willBeCorrect) {
-          clickNextWord();
-        } else {
-          wrongTimer = setTimeout(clickNextWord, 1000);
-        }
-      }
-      return res;
-    };
-    SK.submitAnswer._triageHooked = true;
+    var btn = findNextWordButton();
+    if (btn) btn.click();
   }
 
   /* ---------- 2. Split Missed Words into 50-Word Kits ---------- */
@@ -282,11 +193,11 @@
     location.reload();
   }
 
-  /* ---------- 3. Inject Toggle & Fallback Observer ---------- */
-  function syncUI() {
-    applyBodyFlag();
-    hookSubmitAnswer();
+  /* ---------- 3. Inject Toggle & Instant DOM-Based Auto-Advance ---------- */
+  var lastHandledKey = '';
+  var advanceTimer = null;
 
+  function syncUI() {
     var speakBtn = document.getElementById('speakBtn');
     if (speakBtn && speakBtn.parentElement && !document.getElementById('triageToggleBtn')) {
       var toggle = document.createElement('button');
@@ -297,7 +208,6 @@
       toggle.onclick = function () {
         triageOn = !triageOn;
         try { localStorage.setItem('sk_speed_triage', triageOn ? '1' : '0'); } catch (e) {}
-        applyBodyFlag();
         updateTriageToggle();
       };
       speakBtn.parentElement.appendChild(toggle);
@@ -323,18 +233,39 @@
       }
     }
 
-    if (triageOn && SK.P && SK.view === 'practice' && SK.P.stage === 'checked' && handledIndex !== SK.P.i) {
-      handledIndex = SK.P.i;
-      clearTimeout(wrongTimer);
-      var okEl = document.querySelector('.result.ok, .feedback.ok, .res.ok, .ok');
-      var isCorrect = !!okEl || /\b(correct|right|nice|nailed)\b/i.test((document.querySelector('.result, .feedback, .res') || {}).textContent || '');
-      if (isCorrect) {
-        clickNextWord();
-      } else {
-        wrongTimer = setTimeout(clickNextWord, 1000);
+    // Watch directly for the "Next word" button appearing in the DOM!
+    var nextBtn = findNextWordButton();
+    if (!triageOn || !nextBtn) {
+      if (!nextBtn) {
+        lastHandledKey = '';
+        clearTimeout(advanceTimer);
       }
-    } else if (SK.P && SK.P.stage === 'asking') {
-      handledIndex = -1;
+      return;
+    }
+
+    var wordIdx = (SK.P && typeof SK.P.i === 'number') ? SK.P.i : -1;
+    var inp = document.getElementById('answer');
+    var key = wordIdx + ':' + (inp ? inp.value : '');
+    if (lastHandledKey === key) return;
+    lastHandledKey = key;
+    clearTimeout(advanceTimer);
+
+    // Check if the green "Correct" card appeared in the DOM
+    var bodyText = document.body.innerText || '';
+    var isCorrect = /\nCorrect\n/i.test('\n' + bodyText + '\n') || !!document.querySelector('.ok, .correct, [class*="ok"]');
+
+    if (isCorrect) {
+      // Hide the green card immediately and click "Next word" on the exact same tick!
+      var cards = document.querySelectorAll('div');
+      for (var c = 0; c < cards.length; c++) {
+        if (/^Correct\b/.test((cards[c].innerText || '').trim()) && cards[c].offsetHeight < 220) {
+          cards[c].style.display = 'none';
+        }
+      }
+      nextBtn.click();
+    } else {
+      // Wrong answer / keysmash: show the Wrong screen for 1 second, then click "Next word"
+      advanceTimer = setTimeout(clickNextWord, 1000);
     }
   }
 
