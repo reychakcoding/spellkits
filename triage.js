@@ -119,7 +119,6 @@
     var map = loadDoneCounts();
     if (!Object.keys(map).length) return;
 
-    // Match kit rows/buttons in the sidebar or kit cards
     var items = document.querySelectorAll('[data-kit-id], [data-id], .kit-item, .kit-row, .side-item, aside button, aside li, nav button, nav li');
     items.forEach(function (el) {
       if (el.closest('#splitMissedBtn') || el.id === 'splitMissedBtn') return;
@@ -168,7 +167,7 @@
     });
   }
 
-  /* ---------- 2. Speed Triage: Word-Only Fast Audio + Exact Correct/Wrong Detection ---------- */
+  /* ---------- 2. Speed Triage & Current Target Word Resolver ---------- */
   var origSpeak = SK.speak;
   if (typeof origSpeak === 'function') {
     SK.speak = function (parts, onDone, rateOverride) {
@@ -184,6 +183,16 @@
     var str = String(s || '').trim().toLowerCase();
     if (typeof SK.foldMarks === 'function') str = SK.foldMarks(str);
     return str.replace(/\s+/g, ' ');
+  }
+
+  function getCurrentTargetWord() {
+    var P = SK.P;
+    if (!P) return '';
+    var idx = typeof P.i === 'number' ? P.i : 0;
+    var arr = P.words || P.queue || P.list || (P.kit && P.kit.words) || [];
+    var item = arr[idx] || P.cur || P.current || null;
+    if (!item) return '';
+    return typeof item === 'string' ? item : (item.word || '');
   }
 
   function findNextWordButton() {
@@ -228,7 +237,8 @@
       }
     }
 
-    return '<div id="skWrongDiff" style="margin-top:8px;padding:8px 10px;border-radius:8px;background:#fff1f2;border:1px solid #fecdd3;font-family:monospace;font-size:1.05rem;line-height:1.5;">' +
+    return '<div id="skWrongDiff" style="margin:10px 0;padding:10px 12px;border-radius:10px;background:#fff1f2;border:1px solid #fecdd3;font-family:monospace;font-size:1.1rem;line-height:1.55;">' +
+      '<div style="font-family:sans-serif;font-size:0.82rem;font-weight:700;color:#be123c;margin-bottom:4px;">✗ Wrong — check the difference:</div>' +
       '<div><strong style="font-family:sans-serif;font-size:0.8rem;color:#9f1239;">YOURS:</strong> ' + (typedHtml || '<em style="color:#9f1239;">(blank)</em>') + '</div>' +
       '<div><strong style="font-family:sans-serif;font-size:0.8rem;color:#166534;">RIGHT:</strong> ' + rightHtml + '</div>' +
       '</div>';
@@ -375,11 +385,11 @@
       }
     }
 
-    // Detect kit completion (when summary screen / "Practice again" appears)
     var bodyText = document.body.innerText || '';
+    var arrLen = (SK.P && (SK.P.words || SK.P.queue || SK.P.list) || []).length;
     if (/\b(Practice again|Session complete|Kit complete)\b/i.test(bodyText)) {
       var info = getActiveKitInfo();
-      var sessionSig = info ? (info.id + ':' + (SK.P && SK.P.list ? SK.P.list.length : 0)) : '';
+      var sessionSig = info ? (info.id + ':' + arrLen) : '';
       if (info && countedSessionToken !== sessionSig) {
         countedSessionToken = sessionSig;
         incrementKitDone(info);
@@ -399,7 +409,7 @@
 
     var P = SK.P;
     var wordIdx = (P && typeof P.i === 'number') ? P.i : -1;
-    var targetWord = (P && P.list && P.list[wordIdx] && P.list[wordIdx].word) || '';
+    var targetWord = getCurrentTargetWord();
     var inp = document.getElementById('answer');
     var userGuess = inp ? inp.value : '';
 
@@ -407,6 +417,7 @@
     var hasCorrectHeading = lines.indexOf('Correct') !== -1 || lines.indexOf('Correct!') !== -1;
     var isCorrect = targetWord ? (normWord(userGuess) === normWord(targetWord)) : hasCorrectHeading;
 
+    // Show crystal-clear YOURS vs RIGHT diff card whenever wrong (both in and out of Speed Triage)
     if (!isCorrect && targetWord && !document.getElementById('skWrongDiff')) {
       var diffHtml = buildLetterDiffHtml(userGuess, targetWord);
       if (diffHtml && nextBtn.parentElement) {
