@@ -1,10 +1,16 @@
-/* WOTC Offline Dictionary Binder + Kit Done Counter (Done 0x..5x) + Native Wrong Card + Speed Triage + Split Missed */
+/* WOTC Offline Dictionary Binder + Auto-Show Written Clues + Kit Done Counter + Native Wrong Card + Speed Triage */
 (function () {
   'use strict';
 
   var SK = window.SK = window.SK || {};
   var triageOn = false;
   try { triageOn = localStorage.getItem('sk_speed_triage') === '1'; } catch (e) {}
+
+  // Default preferences so "Written clues: shown" & "Word only" persist across reloads
+  if (SK.prefs && typeof SK.prefs === 'object') {
+    if (SK.prefs.showClues === undefined) SK.prefs.showClues = true;
+    if (SK.prefs.writtenClues === undefined) SK.prefs.writtenClues = true;
+  }
 
   var lastSpokenWord = '';
   var DEF_CACHE_KEY = 'sk_wotc_defs_v4';
@@ -133,7 +139,6 @@
     var existingBox = document.getElementById('skWotcClues');
     if (existingBox && existingBox.dataset.word === wStr.toLowerCase()) return;
 
-    // Find the leaf element containing "No details yet." (even when its parent row also says "CLUES")
     var allEls = document.querySelectorAll('div, td, p, span');
     for (var c = 0; c < allEls.length; c++) {
       var el = allEls[c];
@@ -150,6 +155,34 @@
         el.innerHTML = '';
         el.appendChild(box);
         break;
+      }
+    }
+  }
+
+  /* ---------- Auto-Enable "Written clues: shown" & "Word only" on Default ---------- */
+  var userOverrodeClues = false;
+  var userOverrodeAudioMode = false;
+
+  document.addEventListener('click', function (e) {
+    if (!e.isTrusted) return;
+    var btn = e.target && e.target.closest('button, [role="button"], a');
+    if (!btn) return;
+    var txt = (btn.textContent || '').trim();
+    if (/^Written clues:/i.test(txt)) userOverrodeClues = true;
+    if (/^(Word only|Full clues|Word \+ clues)/i.test(txt)) userOverrodeAudioMode = true;
+  }, true);
+
+  function enforceDefaultFilters() {
+    var btns = document.querySelectorAll('button, [role="button"]');
+    for (var i = 0; i < btns.length; i++) {
+      var txt = (btns[i].textContent || '').trim();
+      // Default to "Written clues: shown" unless the user manually clicked to hide them
+      if (!userOverrodeClues && /^Written clues:\s*hidden$/i.test(txt)) {
+        btns[i].click();
+      }
+      // Default to "Word only" (don't read out long clues aloud automatically) unless user manually toggled it
+      if (!userOverrodeAudioMode && /^(Full clues|Word \+ clues|All clues)$/i.test(txt)) {
+        btns[i].click();
       }
     }
   }
@@ -427,6 +460,7 @@
     hookSpeak();
     hydrateWotcLibrary();
     ensureNativeResultVisible();
+    enforceDefaultFilters();
 
     var speakBtn = document.getElementById('speakBtn');
     if (speakBtn && speakBtn.parentElement && !document.getElementById('triageToggleBtn')) {
