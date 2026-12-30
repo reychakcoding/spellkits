@@ -1,4 +1,4 @@
-/* WOTC Auto-Definitions (CORS-Safe Wiktionary Action API) + Native Wrong Card Fix + Speed Triage + Done Counter + Split Missed */
+/* Local Dictionary + WOTC Auto-Definitions + Native Wrong Card Fix + Speed Triage + Done Counter + Split Missed */
 (function () {
   'use strict';
 
@@ -16,7 +16,16 @@
     try { localStorage.setItem(DEF_CACHE_KEY, JSON.stringify(defCache)); } catch (e) {}
   }
 
-  /* ---------- 0. CORS-Safe Multi-Source Dictionary Lookup ---------- */
+  function getLocalEntry(word) {
+    var w = String(word || '').trim().toLowerCase();
+    if (!w) return null;
+    var local = window.SK_LOCAL_DICT || {};
+    if (local[w] && local[w].definition) return local[w];
+    if (defCache[w] && defCache[w].definition) return defCache[w];
+    return null;
+  }
+
+  /* ---------- 0. Local Dictionary + CORS-Safe Multi-Source Lookup ---------- */
   var origFetch = window.fetch;
 
   function fetchWithTimeout(url, ms) {
@@ -56,6 +65,7 @@
         }
         return new Response(JSON.stringify([{
           word: word,
+          origin: entry.origin || '',
           phonetics: [],
           meanings: [{
             partOfSpeech: entry.pos || 'word',
@@ -98,12 +108,15 @@
   function fetchWordEntry(rawWord) {
     var word = String(rawWord || '').trim().toLowerCase();
     if (!word) return Promise.resolve(null);
-    if (defCache[word] && defCache[word].definition) return Promise.resolve(defCache[word]);
+
+    // 1. Check dict-local.js and localStorage cache first (0ms offline!)
+    var cached = getLocalEntry(word);
+    if (cached) return Promise.resolve(cached);
+
     if (inFlight[word]) return inFlight[word];
 
     var dUrl = 'https://' + ['api', 'dictionaryapi', 'dev'].join('.') +
       ['', 'api', 'v2', 'entries', 'en', encodeURIComponent(word)].join('/');
-    // Wiktionary Action API with origin=* (100% CORS-enabled, never blocked!)
     var wikiApiUrl = 'https://' + ['en', 'wiktionary', 'org'].join('.') +
       '/w/api.php?action=query&prop=extracts&explaintext=1&format=json&origin=*&titles=' + encodeURIComponent(word);
     var dmUrl = 'https://' + ['api', 'datamuse', 'com'].join('.') +
@@ -176,6 +189,72 @@
     return inFlight[word];
   }
 
+  /* ---------- Direct Handler for "Fill in" & "Fill in missing details" Buttons ---------- */
+  function fillRowInputs(row, entry) {
+    if (!row || !entry) return false;
+    var changed = false;
+    var inputs = row.querySelectorAll('input, textarea, select');
+    inputs.forEach(function (el) {
+      var hint = ((el.name || '') + ' ' + (el.id || '') + ' ' + (el.placeholder || '') + ' ' + (el.getAttribute('aria-label') || '')).toLowerCase();
+      if (/pos|part/.test(hint) && !el.value && entry.pos) {
+        el.value = entry.pos;
+        el.dispatchEvent(new Event('input', { bubbles: true }));
+        el.dispatchEvent(new Event('change', { bubbles: true }));
+        changed = true;
+      } else if (/origin|lang|etym/.test(hint) && !el.value && entry.origin) {
+        el.value = entry.origin;
+        el.dispatchEvent(new Event('input', { bubbles: true }));
+        el.dispatchEvent(new Event('change', { bubbles: true }));
+        changed = true;
+      } else if (/def|meaning/.test(hint) && !el.value && entry.definition) {
+        el.value = entry.definition;
+        el.dispatchEvent(new Event('input', { bubbles: true }));
+        el.dispatchEvent(new Event('change', { bubbles: true }));
+        changed = true;
+      } else if (/sent|example/.test(hint) && !el.value && entry.sentence) {
+        el.value = entry.sentence;
+        el.dispatchEvent(new Event('input', { bubbles: true }));
+        el.dispatchEvent(new Event('change', { bubbles: true }));
+        changed = true;
+      }
+    });
+    return changed;
+  }
+
+  document.addEventListener('click', function (e) {
+    var btn = e.target && e.target.closest('button');
+    if (!btn) return;
+    var label = (btn.textContent || '').trim();
+
+    // 1. Single-row "Fill in" button in Kit Editor
+    if (/^fill in$/i.test(label)) {
+      var row = btn.closest('tr, .word-row, .editor-row, li, div');
+      if (!row) return;
+      var wordInp = row.querySelector('input[type="text"], input:not([type])');
+      var w = wordInp ? wordInp.value.trim() : '';
+      if (!w) return;
+      btn.textContent = 'Filling…';
+      fetchWordEntry(w).then(function (entry) {
+        btn.textContent = 'Fill in';
+        if (entry) fillRowInputs(row, entry);
+      });
+    }
+
+    // 2. Bulk "Fill in missing details" button in Kit Editor
+    if (/^fill in missing details$/i.test(label)) {
+      var rows = document.querySelectorAll('tr, .word-row, .editor-row');
+      rows.forEach(function (r) {
+        var inp = r.querySelector('input[type="text"], input:not([type])');
+        var w = inp ? inp.value.trim() : '';
+        if (w) {
+          fetchWordEntry(w).then(function (entry) {
+            if (entry) fillRowInputs(r, entry);
+          });
+        }
+      });
+    }
+  }, true);
+
   /* ---------- 1. Auto-Enrich WOTC Words Only (Leave CWL Word-Only) ---------- */
   function isWotcSession() {
     var P = SK.P;
@@ -232,6 +311,7 @@
       } else if (pool[idx] && typeof pool[idx] === 'object') {
         if (!pool[idx].definition) pool[idx].definition = entry.definition;
         if (!pool[idx].pos) pool[idx].pos = entry.pos;
+        if (!pool[idx].origin && entry.origin) pool[idx].origin = entry.origin;
         if (!pool[idx].sentence && entry.sentence) pool[idx].sentence = entry.sentence;
       }
 
@@ -346,7 +426,7 @@
     });
   }
 
-  /* ---------- 3. Speed Triage (NEVER hides app.js's native result container!) ---------- */
+  /* ---------- 3. Speed Triage ---------- */
   var origSpeak = SK.speak;
   if (typeof origSpeak === 'function') {
     SK.speak = function (parts, onDone, rateOverride) {
@@ -404,7 +484,6 @@
     if (findNextWordButton()) btn.click();
   }
 
-  // Restore any native result container that may have been hidden earlier
   function ensureNativeResultVisible() {
     var all = document.querySelectorAll('div');
     for (var i = 0; i < all.length; i++) {
@@ -595,10 +674,8 @@
     clearTimeout(advanceTimer);
 
     if (isCorrect) {
-      // Advance on the very next tick without hiding app.js's shared result element!
       advanceTimer = setTimeout(clickNextWord, 0);
     } else {
-      // Show app.js's native Wrong card for 1 second, then advance
       advanceTimer = setTimeout(clickNextWord, 1000);
     }
   }
