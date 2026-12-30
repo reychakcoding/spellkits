@@ -1,4 +1,4 @@
-/* Speed Triage Mode (Zero-Flash Correct + 1s Wrong Flash with Diff) + Split Missed (50/kit) + Wiktionary Fallback */
+/* Speed Triage Mode + Kit Completion Counter ("Done #x") + Split Missed (50/kit) + Wiktionary Fallback */
 (function () {
   'use strict';
 
@@ -68,7 +68,107 @@
       });
   }
 
-  /* ---------- 1. Speed Triage: Word-Only Fast Audio + Exact Correct/Wrong Detection ---------- */
+  /* ---------- 1. Kit Completion Counter ("Done #x") ---------- */
+  var COUNTS_KEY = 'sk_kit_done_counts';
+  var countedSessionToken = '';
+
+  function loadDoneCounts() {
+    try {
+      return JSON.parse(localStorage.getItem(COUNTS_KEY) || '{}') || {};
+    } catch (e) {
+      return {};
+    }
+  }
+
+  function saveDoneCounts(map) {
+    try {
+      localStorage.setItem(COUNTS_KEY, JSON.stringify(map));
+    } catch (e) {}
+  }
+
+  function normKitKey(name) {
+    return String(name || '').trim().toLowerCase().replace(/\s+/g, ' ');
+  }
+
+  function getActiveKitInfo() {
+    var P = SK.P;
+    if (!P) return null;
+    var kitObj = P.kit || (Array.isArray(SK.kits) && P.kitId ? SK.kits.find(function (k) { return k.id === P.kitId; }) : null);
+    var name = (kitObj && kitObj.name) || P.kitName || P.name || '';
+    if (!name) {
+      var h = document.querySelector('.practice-head h2, .kit-title, main h1, main h2');
+      if (h) name = (h.textContent || '').trim();
+    }
+    var id = (kitObj && kitObj.id) || P.kitId || normKitKey(name);
+    if (!id && !name) return null;
+    return { id: String(id), name: String(name || id) };
+  }
+
+  function incrementKitDone(info) {
+    if (!info) return;
+    var map = loadDoneCounts();
+    var k1 = info.id;
+    var k2 = normKitKey(info.name);
+    var cur = Math.max(map[k1] || 0, map[k2] || 0) + 1;
+    if (k1) map[k1] = cur;
+    if (k2) map[k2] = cur;
+    saveDoneCounts(map);
+  }
+
+  function renderKitDoneBadges() {
+    var map = loadDoneCounts();
+    if (!Object.keys(map).length) return;
+
+    // Match kit rows/buttons in the sidebar or kit cards
+    var items = document.querySelectorAll('[data-kit-id], [data-id], .kit-item, .kit-row, .side-item, aside button, aside li, nav button, nav li');
+    items.forEach(function (el) {
+      if (el.closest('#splitMissedBtn') || el.id === 'splitMissedBtn') return;
+      var rawId = el.getAttribute('data-kit-id') || el.getAttribute('data-id') || '';
+      var labelEl = el.querySelector('.kit-name, .name, strong, span') || el;
+      var rawText = (labelEl.textContent || el.textContent || '').replace(/Done\s*\d+x/gi, '').trim();
+      if (!rawText || rawText.length > 90) return;
+
+      var count = (rawId && map[rawId]) || map[normKitKey(rawText)] || 0;
+      if (!count) return;
+
+      var existingBadge = el.querySelector('.sk-done-badge');
+      var badgeText = 'Done ' + count + 'x';
+      if (existingBadge) {
+        if (existingBadge.textContent !== badgeText) existingBadge.textContent = badgeText;
+        return;
+      }
+
+      var badge = document.createElement('span');
+      badge.className = 'sk-done-badge';
+      badge.textContent = badgeText;
+      badge.title = 'Completed ' + count + ' time(s) — click to edit count';
+      var isFivePlus = count >= 5;
+      badge.style.cssText =
+        'display:inline-block;margin-left:6px;padding:1px 6px;border-radius:999px;font-size:0.72rem;font-weight:700;vertical-align:middle;cursor:pointer;' +
+        (isFivePlus
+          ? 'background:#dcfce7;color:#166534;border:1px solid #86efac;'
+          : 'background:#e0f2fe;color:#075985;border:1px solid #bae6fd;');
+
+      badge.addEventListener('click', function (ev) {
+        ev.stopPropagation();
+        ev.preventDefault();
+        var nextVal = prompt('Set completed count for "' + rawText + '":', String(count));
+        if (nextVal === null) return;
+        var parsed = parseInt(nextVal, 10);
+        if (isNaN(parsed) || parsed < 0) return;
+        var updated = loadDoneCounts();
+        if (rawId) updated[rawId] = parsed;
+        updated[normKitKey(rawText)] = parsed;
+        saveDoneCounts(updated);
+        if (parsed === 0) badge.remove();
+        else badge.textContent = 'Done ' + parsed + 'x';
+      });
+
+      el.appendChild(badge);
+    });
+  }
+
+  /* ---------- 2. Speed Triage: Word-Only Fast Audio + Exact Correct/Wrong Detection ---------- */
   var origSpeak = SK.speak;
   if (typeof origSpeak === 'function') {
     SK.speak = function (parts, onDone, rateOverride) {
@@ -104,7 +204,6 @@
     if (findNextWordButton()) btn.click();
   }
 
-  // Build a clear letter-by-letter comparison so you can see exactly what went wrong at a glance
   function buildLetterDiffHtml(typed, correct) {
     var a = String(typed || '').trim();
     var b = String(correct || '').trim();
@@ -139,7 +238,7 @@
     return String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
   }
 
-  /* ---------- 2. Split Missed Words into 50-Word Kits ---------- */
+  /* ---------- 3. Split Missed Words into 50-Word Kits ---------- */
   function findMissedWordsAndStorageKey() {
     var bestKey = null;
     var bestArr = null;
@@ -236,7 +335,7 @@
     location.reload();
   }
 
-  /* ---------- 3. Inject Toggle, Wrong Diff, & Speed Triage Auto-Advance ---------- */
+  /* ---------- 4. Inject UI Controls, Completion Tracker & Speed Triage ---------- */
   var lastHandledKey = '';
   var advanceTimer = null;
 
@@ -276,6 +375,21 @@
       }
     }
 
+    // Detect kit completion (when summary screen / "Practice again" appears)
+    var bodyText = document.body.innerText || '';
+    if (/\b(Practice again|Session complete|Kit complete)\b/i.test(bodyText)) {
+      var info = getActiveKitInfo();
+      var sessionSig = info ? (info.id + ':' + (SK.P && SK.P.list ? SK.P.list.length : 0)) : '';
+      if (info && countedSessionToken !== sessionSig) {
+        countedSessionToken = sessionSig;
+        incrementKitDone(info);
+      }
+    } else if (SK.P && SK.P.stage === 'asking' && SK.P.i === 0) {
+      countedSessionToken = '';
+    }
+
+    renderKitDoneBadges();
+
     var nextBtn = findNextWordButton();
     if (!nextBtn) {
       lastHandledKey = '';
@@ -289,12 +403,10 @@
     var inp = document.getElementById('answer');
     var userGuess = inp ? inp.value : '';
 
-    // Determine correctness accurately from the target word or exact "Correct" heading (NEVER broad [class*="ok"])
-    var lines = (document.body.innerText || '').split('\n').map(function (l) { return l.trim(); });
+    var lines = bodyText.split('\n').map(function (l) { return l.trim(); });
     var hasCorrectHeading = lines.indexOf('Correct') !== -1 || lines.indexOf('Correct!') !== -1;
     var isCorrect = targetWord ? (normWord(userGuess) === normWord(targetWord)) : hasCorrectHeading;
 
-    // On wrong answers (both in and out of Speed Triage), show the clear letter-by-letter diff!
     if (!isCorrect && targetWord && !document.getElementById('skWrongDiff')) {
       var diffHtml = buildLetterDiffHtml(userGuess, targetWord);
       if (diffHtml && nextBtn.parentElement) {
@@ -318,7 +430,6 @@
       }
       advanceTimer = setTimeout(clickNextWord, 15);
     } else {
-      // Wrong answer: keep the Wrong screen + diff visible for 1 second, then advance
       advanceTimer = setTimeout(clickNextWord, 1000);
     }
   }
