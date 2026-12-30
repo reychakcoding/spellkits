@@ -1,4 +1,4 @@
-/* Speed Triage Mode (Zero-Flash Correct + 1s Wrong Flash) + Split Missed (50/kit) + Wiktionary Fallback */
+/* Speed Triage Mode (Zero-Flash Correct + 1s Wrong Flash with Diff) + Split Missed (50/kit) + Wiktionary Fallback */
 (function () {
   'use strict';
 
@@ -68,7 +68,7 @@
       });
   }
 
-  /* ---------- 1. Speed Triage: Word-Only Fast Audio + Instant Correct / 1s Wrong Advance ---------- */
+  /* ---------- 1. Speed Triage: Word-Only Fast Audio + Exact Correct/Wrong Detection ---------- */
   var origSpeak = SK.speak;
   if (typeof origSpeak === 'function') {
     SK.speak = function (parts, onDone, rateOverride) {
@@ -78,6 +78,12 @@
       }
       return origSpeak.apply(this, arguments);
     };
+  }
+
+  function normWord(s) {
+    var str = String(s || '').trim().toLowerCase();
+    if (typeof SK.foldMarks === 'function') str = SK.foldMarks(str);
+    return str.replace(/\s+/g, ' ');
   }
 
   function findNextWordButton() {
@@ -96,6 +102,41 @@
     if (!btn) return;
     btn.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }));
     if (findNextWordButton()) btn.click();
+  }
+
+  // Build a clear letter-by-letter comparison so you can see exactly what went wrong at a glance
+  function buildLetterDiffHtml(typed, correct) {
+    var a = String(typed || '').trim();
+    var b = String(correct || '').trim();
+    if (!b) return '';
+    var maxLen = Math.max(a.length, b.length);
+    var typedHtml = '';
+    var rightHtml = '';
+
+    for (var i = 0; i < maxLen; i++) {
+      var ca = a[i] || '';
+      var cb = b[i] || '';
+      var match = ca && cb && normWord(ca) === normWord(cb);
+      if (ca) {
+        typedHtml += match
+          ? '<span style="color:#15803d;">' + escHtml(ca) + '</span>'
+          : '<span style="background:#fee2e2;color:#b91c1c;padding:0 2px;border-radius:3px;text-decoration:line-through;">' + escHtml(ca) + '</span>';
+      }
+      if (cb) {
+        rightHtml += match
+          ? '<span style="color:#15803d;">' + escHtml(cb) + '</span>'
+          : '<span style="background:#dcfce7;color:#15803d;padding:0 2px;border-radius:3px;font-weight:700;">' + escHtml(cb) + '</span>';
+      }
+    }
+
+    return '<div id="skWrongDiff" style="margin-top:8px;padding:8px 10px;border-radius:8px;background:#fff1f2;border:1px solid #fecdd3;font-family:monospace;font-size:1.05rem;line-height:1.5;">' +
+      '<div><strong style="font-family:sans-serif;font-size:0.8rem;color:#9f1239;">YOURS:</strong> ' + (typedHtml || '<em style="color:#9f1239;">(blank)</em>') + '</div>' +
+      '<div><strong style="font-family:sans-serif;font-size:0.8rem;color:#166534;">RIGHT:</strong> ' + rightHtml + '</div>' +
+      '</div>';
+  }
+
+  function escHtml(s) {
+    return String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
   }
 
   /* ---------- 2. Split Missed Words into 50-Word Kits ---------- */
@@ -195,7 +236,7 @@
     location.reload();
   }
 
-  /* ---------- 3. Inject Toggle & Deferred Next-Word Auto-Advance ---------- */
+  /* ---------- 3. Inject Toggle, Wrong Diff, & Speed Triage Auto-Advance ---------- */
   var lastHandledKey = '';
   var advanceTimer = null;
 
@@ -236,26 +277,39 @@
     }
 
     var nextBtn = findNextWordButton();
-    if (!triageOn || !nextBtn) {
-      if (!nextBtn) {
-        lastHandledKey = '';
-        clearTimeout(advanceTimer);
-      }
+    if (!nextBtn) {
+      lastHandledKey = '';
+      clearTimeout(advanceTimer);
       return;
     }
 
-    var wordIdx = (SK.P && typeof SK.P.i === 'number') ? SK.P.i : -1;
+    var P = SK.P;
+    var wordIdx = (P && typeof P.i === 'number') ? P.i : -1;
+    var targetWord = (P && P.list && P.list[wordIdx] && P.list[wordIdx].word) || '';
     var inp = document.getElementById('answer');
-    var key = wordIdx + ':' + (inp ? inp.value : '');
+    var userGuess = inp ? inp.value : '';
+
+    // Determine correctness accurately from the target word or exact "Correct" heading (NEVER broad [class*="ok"])
+    var lines = (document.body.innerText || '').split('\n').map(function (l) { return l.trim(); });
+    var hasCorrectHeading = lines.indexOf('Correct') !== -1 || lines.indexOf('Correct!') !== -1;
+    var isCorrect = targetWord ? (normWord(userGuess) === normWord(targetWord)) : hasCorrectHeading;
+
+    // On wrong answers (both in and out of Speed Triage), show the clear letter-by-letter diff!
+    if (!isCorrect && targetWord && !document.getElementById('skWrongDiff')) {
+      var diffHtml = buildLetterDiffHtml(userGuess, targetWord);
+      if (diffHtml && nextBtn.parentElement) {
+        nextBtn.insertAdjacentHTML('beforebegin', diffHtml);
+      }
+    }
+
+    if (!triageOn) return;
+
+    var key = wordIdx + ':' + userGuess;
     if (lastHandledKey === key) return;
     lastHandledKey = key;
     clearTimeout(advanceTimer);
 
-    var bodyText = document.body.innerText || '';
-    var isCorrect = /\nCorrect\n/i.test('\n' + bodyText + '\n') || !!document.querySelector('.ok, .correct, [class*="ok"]');
-
     if (isCorrect) {
-      // Hide green card immediately, then click "Next word" 15ms later after app.js finishes its render pass
       var cards = document.querySelectorAll('div');
       for (var c = 0; c < cards.length; c++) {
         if (/^Correct\b/.test((cards[c].innerText || '').trim()) && cards[c].offsetHeight < 220) {
@@ -264,7 +318,7 @@
       }
       advanceTimer = setTimeout(clickNextWord, 15);
     } else {
-      // Wrong answer / keysmash: show the Wrong screen for 1 second, then click "Next word"
+      // Wrong answer: keep the Wrong screen + diff visible for 1 second, then advance
       advanceTimer = setTimeout(clickNextWord, 1000);
     }
   }
