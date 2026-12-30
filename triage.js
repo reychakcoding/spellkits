@@ -1,4 +1,4 @@
-/* Speed Triage Mode (Zero-Pause Correct + 1s Wrong Flash) + Split Missed (50/kit) + Wiktionary Fallback */
+/* Speed Triage Mode (Zero-Flash Correct + 1s Wrong Flash) + Split Missed (50/kit) + Wiktionary Fallback */
 (function () {
   'use strict';
 
@@ -93,7 +93,9 @@
 
   function clickNextWord() {
     var btn = findNextWordButton();
-    if (btn) btn.click();
+    if (!btn) return;
+    btn.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }));
+    if (findNextWordButton()) btn.click();
   }
 
   /* ---------- 2. Split Missed Words into 50-Word Kits ---------- */
@@ -193,7 +195,7 @@
     location.reload();
   }
 
-  /* ---------- 3. Inject Toggle & Instant DOM-Based Auto-Advance ---------- */
+  /* ---------- 3. Inject Toggle & Deferred Next-Word Auto-Advance ---------- */
   var lastHandledKey = '';
   var advanceTimer = null;
 
@@ -233,7 +235,6 @@
       }
     }
 
-    // Watch directly for the "Next word" button appearing in the DOM!
     var nextBtn = findNextWordButton();
     if (!triageOn || !nextBtn) {
       if (!nextBtn) {
@@ -250,19 +251,18 @@
     lastHandledKey = key;
     clearTimeout(advanceTimer);
 
-    // Check if the green "Correct" card appeared in the DOM
     var bodyText = document.body.innerText || '';
     var isCorrect = /\nCorrect\n/i.test('\n' + bodyText + '\n') || !!document.querySelector('.ok, .correct, [class*="ok"]');
 
     if (isCorrect) {
-      // Hide the green card immediately and click "Next word" on the exact same tick!
+      // Hide green card immediately, then click "Next word" 15ms later after app.js finishes its render pass
       var cards = document.querySelectorAll('div');
       for (var c = 0; c < cards.length; c++) {
         if (/^Correct\b/.test((cards[c].innerText || '').trim()) && cards[c].offsetHeight < 220) {
           cards[c].style.display = 'none';
         }
       }
-      nextBtn.click();
+      advanceTimer = setTimeout(clickNextWord, 15);
     } else {
       // Wrong answer / keysmash: show the Wrong screen for 1 second, then click "Next word"
       advanceTimer = setTimeout(clickNextWord, 1000);
