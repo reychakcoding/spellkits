@@ -10,11 +10,6 @@
   var DEF_CACHE_KEY = 'sk_wotc_defs_v4';
   var defCache = {};
   try { defCache = JSON.parse(localStorage.getItem(DEF_CACHE_KEY) || '{}') || {}; } catch (e) {}
-  var inFlight = {};
-
-  function saveDefCache() {
-    try { localStorage.setItem(DEF_CACHE_KEY, JSON.stringify(defCache)); } catch (e) {}
-  }
 
   function getLocalEntry(word) {
     var raw = String(word || '').trim();
@@ -29,143 +24,28 @@
 
   /* ---------- 0. Intercept Dictionary Fetch & Return Instant Local/Cached Entry ---------- */
   var origFetch = window.fetch;
-
-  function fetchWithTimeout(url, ms) {
-    return new Promise(function (resolve) {
-      var done = false;
-      var timer = setTimeout(function () {
-        if (!done) { done = true; resolve(null); }
-      }, ms || 2500);
-
-      origFetch(url)
-        .then(function (r) {
-          if (done) return;
-          done = true;
-          clearTimeout(timer);
-          resolve(r && r.ok ? r.json() : null);
-        })
-        .catch(function () {
-          if (done) return;
-          done = true;
-          clearTimeout(timer);
-          resolve(null);
-        });
-    });
-  }
-
   if (typeof origFetch === 'function') {
     window.fetch = function (input, init) {
       var url = typeof input === 'string' ? input : (input && input.url) || '';
       var m = url.match(/dictionaryapi\.dev\/api\/v2\/entries\/en\/([^/?#]+)/i);
       if (!m) return origFetch.apply(this, arguments);
       var word = decodeURIComponent(m[1]).trim().toLowerCase();
-      return fetchWordEntry(word).then(function (entry) {
-        if (!entry || !entry.definition) {
-          return new Response(JSON.stringify({ title: 'No Definitions Found' }), {
-            status: 404, headers: { 'Content-Type': 'application/json' }
-          });
-        }
-        return new Response(JSON.stringify([{
-          word: word,
-          origin: entry.origin || '',
-          phonetics: [],
-          meanings: [{
-            partOfSpeech: entry.pos || 'word',
-            definitions: [{ definition: entry.definition, example: entry.sentence || '' }]
-          }]
-        }]), {
-          status: 200, headers: { 'Content-Type': 'application/json' }
-        });
-      });
+      var entry = getLocalEntry(word);
+      if (!entry || !entry.definition) {
+        return origFetch.apply(this, arguments);
+      }
+      return Promise.resolve(new Response(JSON.stringify([{
+        word: word,
+        origin: entry.origin || '',
+        phonetics: [],
+        meanings: [{
+          partOfSpeech: entry.pos || 'word',
+          definitions: [{ definition: entry.definition, example: entry.sentence || '' }]
+        }]
+      }]), {
+        status: 200, headers: { 'Content-Type': 'application/json' }
+      }));
     };
-  }
-
-  function parseWiktionaryExtract(extract) {
-    var lines = String(extract || '').split('\n').map(function (l) { return l.trim(); }).filter(Boolean);
-    var pos = '';
-    var def = '';
-    var inEnglish = false;
-    var posSet = /^(noun|verb|adjective|adverb|preposition|conjunction|interjection|pronoun|determiner|article|prefix|suffix)$/i;
-
-    for (var i = 0; i < lines.length; i++) {
-      var line = lines[i];
-      if (/^==\s*English\s*==$/i.test(line)) { inEnglish = true; continue; }
-      if (inEnglish && /^==[^=]/.test(line)) break;
-      if (!inEnglish) continue;
-
-      var headingMatch = line.match(/^===+\s*([^=]+?)\s*===+$/);
-      if (headingMatch) {
-        var h = headingMatch[1].trim();
-        if (posSet.test(h)) pos = h.toLowerCase();
-        continue;
-      }
-      if (pos && !def && line.length > 8 && !/^(=|Etymology|Pronunciation|Synonyms|Antonyms|Derived|Related|Translations|References|Further reading)/i.test(line)) {
-        def = line;
-        break;
-      }
-    }
-    return def ? { pos: pos, definition: def } : null;
-  }
-
-  function fetchWordEntry(rawWord) {
-    var word = String(rawWord || '').trim().toLowerCase();
-    if (!word) return Promise.resolve(null);
-
-    var cached = getLocalEntry(word);
-    if (cached) return Promise.resolve(cached);
-    if (inFlight[word]) return inFlight[word];
-
-    var wikiApiUrl = 'https://' + ['en', 'wiktionary', 'org'].join('.') +
-      '/w/api.php?action=query&prop=extracts&explaintext=1&format=json&origin=*&titles=' + encodeURIComponent(word);
-    var dmUrl = 'https://' + ['api', 'datamuse', 'com'].join('.') +
-      '/words?sp=' + encodeURIComponent(word) + '&md=dp&max=1';
-
-    inFlight[word] = fetchWithTimeout(wikiApiUrl, 2500)
-      .then(function (wjson) {
-        var pages = wjson && wjson.query && wjson.query.pages;
-        if (!pages) return null;
-        var pageKeys = Object.keys(pages);
-        for (var i = 0; i < pageKeys.length; i++) {
-          var ext = pages[pageKeys[i]] && pages[pageKeys[i]].extract;
-          var parsed = parseWiktionaryExtract(ext);
-          if (parsed && parsed.definition) {
-            return {
-              word: word,
-              pos: parsed.pos || '',
-              origin: '',
-              definition: parsed.definition,
-              sentence: ''
-            };
-          }
-        }
-        return null;
-      })
-      .then(function (res) {
-        if (res) return res;
-        return fetchWithTimeout(dmUrl, 2200).then(function (dm) {
-          if (Array.isArray(dm) && dm[0] && Array.isArray(dm[0].defs) && dm[0].defs.length) {
-            var parts = dm[0].defs[0].split('\t');
-            return {
-              word: word,
-              pos: parts[0] || '',
-              origin: '',
-              definition: parts[1] || parts[0] || '',
-              sentence: ''
-            };
-          }
-          return null;
-        });
-      })
-      .then(function (finalEntry) {
-        delete inFlight[word];
-        if (finalEntry && finalEntry.definition) {
-          defCache[word] = finalEntry;
-          saveDefCache();
-        }
-        return finalEntry;
-      });
-
-    return inFlight[word];
   }
 
   /* ---------- 1. Hydrate window.SK_LIBRARY + Active Session Pool Directly From dict-local.js ---------- */
@@ -199,7 +79,6 @@
     if (!Array.isArray(lib)) return;
     lib.forEach(function (kit) {
       if (!kit || !Array.isArray(kit.words)) return;
-      // Only enrich WOTC kits (CWL kits stay word-only)
       if (!/\bWOTC\b|Words of the Champions/i.test(kit.name || '')) return;
       hydrateWordArray(kit.words);
     });
@@ -220,13 +99,11 @@
     return String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
   }
 
-  // Always populate CLUES whenever the current word is in dict-local.js (which holds WOTC words!)
   function renderCluesForCurrentWord() {
     var pool = getActivePool();
     var P = SK.P;
     var idx = (P && typeof P.i === 'number') ? P.i : 0;
 
-    // Hydrate the entire active pool if its words are in SK_LOCAL_DICT
     if (pool.length && getLocalEntry(typeof pool[0] === 'string' ? pool[0] : (pool[0] && pool[0].word))) {
       hydrateWordArray(pool);
     }
@@ -238,7 +115,6 @@
     var entry = getLocalEntry(wStr);
     if (!entry || !entry.definition) return;
 
-    // Update active word object in place so app.js clue buttons ("Say definition, origin, sentence") work too!
     if (typeof pool[idx] === 'string') {
       pool[idx] = {
         word: pool[idx],
@@ -254,14 +130,14 @@
       if (!pool[idx].sentence && entry.sentence) pool[idx].sentence = entry.sentence;
     }
 
-    // Replace "No details yet." in the CLUES row
     var existingBox = document.getElementById('skWotcClues');
     if (existingBox && existingBox.dataset.word === wStr.toLowerCase()) return;
 
-    var clueCells = document.querySelectorAll('div, td, p, span');
-    for (var c = 0; c < clueCells.length; c++) {
-      var txt = (clueCells[c].textContent || '').trim();
-      if (txt === 'No details yet.' || clueCells[c].querySelector('#skWotcClues')) {
+    // Find the leaf element containing "No details yet." (even when its parent row also says "CLUES")
+    var allEls = document.querySelectorAll('div, td, p, span');
+    for (var c = 0; c < allEls.length; c++) {
+      var el = allEls[c];
+      if (el.children.length === 0 && /No details yet\./i.test(el.textContent || '')) {
         var box = existingBox || document.createElement('div');
         box.id = 'skWotcClues';
         box.dataset.word = wStr.toLowerCase();
@@ -271,8 +147,8 @@
           (entry.origin ? '<span style="color:#fcd34d;font-size:0.76rem;margin-right:8px;">[' + escHtml(entry.origin) + ']</span>' : '') +
           '<span>' + escHtml(entry.definition) + '</span>' +
           (entry.sentence ? '<div style="color:#94a3b8;font-style:italic;margin-top:4px;">“' + escHtml(entry.sentence) + '”</div>' : '');
-        clueCells[c].innerHTML = '';
-        clueCells[c].appendChild(box);
+        el.innerHTML = '';
+        el.appendChild(box);
         break;
       }
     }
@@ -300,7 +176,6 @@
     var kitObj = P.kit || (Array.isArray(SK.kits) && P.kitId ? SK.kits.find(function (k) { return k.id === P.kitId; }) : null);
     var name = (kitObj && kitObj.name) || P.kitName || P.name || '';
     if (!name) {
-      // Check active/selected sidebar button
       var activeBtn = document.querySelector('aside .active, aside [aria-current="true"], nav .active');
       if (activeBtn) {
         name = (activeBtn.textContent || '').replace(/Done\s*\d+x/gi, '').replace(/\b\d+\s*$/, '').trim();
@@ -328,13 +203,11 @@
     var sidebar = splitBtn ? splitBtn.parentElement : document.querySelector('aside, nav');
     if (!sidebar) return;
 
-    // Match every kit button/item inside the left sidebar
     var candidates = sidebar.querySelectorAll('button, [role="button"], li, .kit-item, .kit-row');
     candidates.forEach(function (el) {
-      if (el.id === 'splitMissedBtn' || el.id === 'cacheWotcBtn' || el.closest('#splitMissedBtn')) return;
+      if (el.id === 'splitMissedBtn' || el.id === 'dictStatusPill' || el.closest('#splitMissedBtn')) return;
       var rawId = el.getAttribute('data-kit-id') || el.getAttribute('data-id') || '';
       var rawText = (el.textContent || '').replace(/Done\s*\d+x/gi, '').trim();
-      // Strip trailing word count number (e.g. "2027 WOTC: Two Bee (1-... 50" -> match prefix)
       var cleanTitle = rawText.replace(/\s+\d+$/, '').trim();
       if (!cleanTitle || cleanTitle.length < 3 || cleanTitle.length > 90) return;
       if (/^(my kits|missed|new kit|import|browse|export)/i.test(cleanTitle)) return;
@@ -582,9 +455,17 @@
           splitBtn.className = 'btn';
           splitBtn.textContent = '✂️ Split Missed (50/kit)';
           splitBtn.title = 'Split all missed words into 50-word kits';
-          splitBtn.style.cssText = 'display:block;width:100%;margin:6px 0 8px;font-size:0.78rem;padding:5px 8px;text-align:center;';
+          splitBtn.style.cssText = 'display:block;width:100%;margin:6px 0 4px;font-size:0.78rem;padding:5px 8px;text-align:center;';
           splitBtn.onclick = splitMissedIntoKits;
           headings[i].insertAdjacentElement('afterend', splitBtn);
+
+          var dictCount = Object.keys(window.SK_LOCAL_DICT || {}).length;
+          var pill = document.createElement('div');
+          pill.id = 'dictStatusPill';
+          pill.style.cssText = 'font-size:0.72rem;text-align:center;margin-bottom:8px;padding:3px 6px;border-radius:6px;' +
+            (dictCount > 0 ? 'color:#86efac;background:rgba(20,83,45,0.45);' : 'color:#fca5a5;background:rgba(127,29,29,0.45);');
+          pill.textContent = dictCount > 0 ? ('📚 Offline Dict: ' + dictCount + ' words') : '⚠️ dict-local.js not loaded (0 words)';
+          splitBtn.insertAdjacentElement('afterend', pill);
           break;
         }
       }
