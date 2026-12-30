@@ -1,4 +1,4 @@
-/* WOTC Auto-Definitions + Guaranteed Wrong Screen + Speed Triage + Kit Done Counter + Split Missed */
+/* WOTC Auto-Definitions (CORS-Safe Wiktionary Action API) + Native Wrong Card Fix + Speed Triage + Done Counter + Split Missed */
 (function () {
   'use strict';
 
@@ -7,7 +7,7 @@
   try { triageOn = localStorage.getItem('sk_speed_triage') === '1'; } catch (e) {}
 
   var lastSpokenWord = '';
-  var DEF_CACHE_KEY = 'sk_wotc_defs_v2';
+  var DEF_CACHE_KEY = 'sk_wotc_defs_v3';
   var defCache = {};
   try { defCache = JSON.parse(localStorage.getItem(DEF_CACHE_KEY) || '{}') || {}; } catch (e) {}
   var inFlight = {};
@@ -16,7 +16,7 @@
     try { localStorage.setItem(DEF_CACHE_KEY, JSON.stringify(defCache)); } catch (e) {}
   }
 
-  /* ---------- 0. Fast Non-Blocking Multi-Source Dictionary Lookup ---------- */
+  /* ---------- 0. CORS-Safe Multi-Source Dictionary Lookup ---------- */
   var origFetch = window.fetch;
 
   function fetchWithTimeout(url, ms) {
@@ -24,7 +24,7 @@
       var done = false;
       var timer = setTimeout(function () {
         if (!done) { done = true; resolve(null); }
-      }, ms || 2200);
+      }, ms || 2500);
 
       origFetch(url)
         .then(function (r) {
@@ -68,10 +68,31 @@
     };
   }
 
-  function stripHtml(html) {
-    var tmp = document.createElement('div');
-    tmp.innerHTML = String(html || '');
-    return (tmp.textContent || tmp.innerText || '').replace(/\s+/g, ' ').trim();
+  function parseWiktionaryExtract(extract) {
+    var lines = String(extract || '').split('\n').map(function (l) { return l.trim(); }).filter(Boolean);
+    var pos = '';
+    var def = '';
+    var inEnglish = false;
+    var posSet = /^(noun|verb|adjective|adverb|preposition|conjunction|interjection|pronoun|determiner|article|prefix|suffix)$/i;
+
+    for (var i = 0; i < lines.length; i++) {
+      var line = lines[i];
+      if (/^==\s*English\s*==$/i.test(line)) { inEnglish = true; continue; }
+      if (inEnglish && /^==[^=]/.test(line)) break;
+      if (!inEnglish) continue;
+
+      var headingMatch = line.match(/^===+\s*([^=]+?)\s*===+$/);
+      if (headingMatch) {
+        var h = headingMatch[1].trim();
+        if (posSet.test(h)) pos = h.toLowerCase();
+        continue;
+      }
+      if (pos && !def && line.length > 8 && !/^(=|Etymology|Pronunciation|Synonyms|Antonyms|Derived|Related|Translations|References|Further reading)/i.test(line)) {
+        def = line;
+        break;
+      }
+    }
+    return def ? { pos: pos, definition: def } : null;
   }
 
   function fetchWordEntry(rawWord) {
@@ -82,12 +103,11 @@
 
     var dUrl = 'https://' + ['api', 'dictionaryapi', 'dev'].join('.') +
       ['', 'api', 'v2', 'entries', 'en', encodeURIComponent(word)].join('/');
-    var wUrl = 'https://' + ['en', 'wiktionary', 'org'].join('.') +
-      ['', 'api', 'rest_v1', 'page', 'definition', encodeURIComponent(word)].join('/');
+    // Wiktionary Action API with origin=* (100% CORS-enabled, never blocked!)
+    var wikiApiUrl = 'https://' + ['en', 'wiktionary', 'org'].join('.') +
+      '/w/api.php?action=query&prop=extracts&explaintext=1&format=json&origin=*&titles=' + encodeURIComponent(word);
     var dmUrl = 'https://' + ['api', 'datamuse', 'com'].join('.') +
       '/words?sp=' + encodeURIComponent(word) + '&md=dp&max=1';
-    var ddgUrl = 'https://' + ['api', 'duckduckgo', 'com'].join('.') +
-      '/?q=define+' + encodeURIComponent(word) + '&format=json&no_html=1';
 
     inFlight[word] = fetchWithTimeout(dUrl, 2000)
       .then(function (data) {
@@ -108,21 +128,20 @@
       })
       .then(function (res) {
         if (res) return res;
-        return fetchWithTimeout(wUrl, 2000).then(function (wdata) {
-          var en = wdata && wdata.en;
-          if (Array.isArray(en) && en[0] && Array.isArray(en[0].definitions) && en[0].definitions.length) {
-            var wd = en[0].definitions[0];
-            var defTxt = stripHtml(wd.definition);
-            var exTxt = '';
-            if (Array.isArray(wd.examples) && wd.examples.length) exTxt = stripHtml(wd.examples[0]);
-            else if (Array.isArray(wd.parsedExamples) && wd.parsedExamples.length) exTxt = stripHtml(wd.parsedExamples[0].example);
-            if (defTxt) {
+        return fetchWithTimeout(wikiApiUrl, 2500).then(function (wjson) {
+          var pages = wjson && wjson.query && wjson.query.pages;
+          if (!pages) return null;
+          var pageKeys = Object.keys(pages);
+          for (var i = 0; i < pageKeys.length; i++) {
+            var ext = pages[pageKeys[i]] && pages[pageKeys[i]].extract;
+            var parsed = parseWiktionaryExtract(ext);
+            if (parsed && parsed.definition) {
               return {
                 word: word,
-                pos: (en[0].partOfSpeech || '').toLowerCase(),
+                pos: parsed.pos || '',
                 origin: '',
-                definition: defTxt,
-                sentence: exTxt
+                definition: parsed.definition,
+                sentence: ''
               };
             }
           }
@@ -145,21 +164,6 @@
           return null;
         });
       })
-      .then(function (res) {
-        if (res) return res;
-        return fetchWithTimeout(ddgUrl, 2000).then(function (ddg) {
-          if (ddg && ddg.AbstractText) {
-            return {
-              word: word,
-              pos: '',
-              origin: '',
-              definition: ddg.AbstractText,
-              sentence: ''
-            };
-          }
-          return null;
-        });
-      })
       .then(function (finalEntry) {
         delete inFlight[word];
         if (finalEntry && finalEntry.definition) {
@@ -176,7 +180,7 @@
   function isWotcSession() {
     var P = SK.P;
     var kitObj = P && (P.kit || (Array.isArray(SK.kits) && P.kitId ? SK.kits.find(function (k) { return k.id === P.kitId; }) : null));
-    var titleText = ((kitObj && kitObj.name) || (P && (P.kitName || P.name)) || document.body.innerText || '').slice(0, 400);
+    var titleText = ((kitObj && kitObj.name) || (P && (P.kitName || P.name)) || document.body.innerText || '').slice(0, 500);
     return /\bWOTC\b|Words of the Champions/i.test(titleText);
   }
 
@@ -188,6 +192,10 @@
       if (Array.isArray(pools[i]) && pools[i].length) return pools[i];
     }
     return [];
+  }
+
+  function escHtml(s) {
+    return String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
   }
 
   var lastEnrichedWord = '';
@@ -232,7 +240,7 @@
         if ((clueCells[c].textContent || '').trim() === 'No details yet.') {
           var box = document.getElementById('skWotcClues') || document.createElement('div');
           box.id = 'skWotcClues';
-          box.style.cssText = 'color:#cbd5e1;font-size:0.9rem;line-height:1.45;';
+          box.style.cssText = 'color:#e2e8f0;font-size:0.92rem;line-height:1.45;';
           box.innerHTML =
             (entry.pos ? '<span style="color:#93c5fd;font-weight:700;text-transform:uppercase;font-size:0.76rem;margin-right:6px;">' + escHtml(entry.pos) + '</span>' : '') +
             '<span>' + escHtml(entry.definition) + '</span>' +
@@ -338,7 +346,7 @@
     });
   }
 
-  /* ---------- 3. Speed Triage & Guaranteed Wrong Screen ---------- */
+  /* ---------- 3. Speed Triage (NEVER hides app.js's native result container!) ---------- */
   var origSpeak = SK.speak;
   if (typeof origSpeak === 'function') {
     SK.speak = function (parts, onDone, rateOverride) {
@@ -389,71 +397,20 @@
     return null;
   }
 
-  function clearWrongDiff() {
-    var old = document.getElementById('skWrongDiff');
-    if (old) old.remove();
-  }
-
   function clickNextWord() {
-    clearWrongDiff();
     var btn = findNextWordButton();
     if (!btn) return;
     btn.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }));
     if (findNextWordButton()) btn.click();
   }
 
-  function escHtml(s) {
-    return String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
-  }
-
-  function buildLetterDiffHtml(typed, correct) {
-    var a = String(typed || '').trim();
-    var b = String(correct || '').trim();
-    if (!b) return '';
-    var maxLen = Math.max(a.length, b.length);
-    var typedHtml = '';
-    var rightHtml = '';
-
-    for (var i = 0; i < maxLen; i++) {
-      var ca = a[i] || '';
-      var cb = b[i] || '';
-      var match = ca && cb && normWord(ca) === normWord(cb);
-      if (ca) {
-        typedHtml += match
-          ? '<span style="color:#86efac;">' + escHtml(ca) + '</span>'
-          : '<span style="background:rgba(239,68,68,0.28);color:#fca5a5;padding:0 2px;border-radius:3px;text-decoration:line-through;">' + escHtml(ca) + '</span>';
+  // Restore any native result container that may have been hidden earlier
+  function ensureNativeResultVisible() {
+    var all = document.querySelectorAll('div');
+    for (var i = 0; i < all.length; i++) {
+      if (all[i].style.display === 'none' && /^(Correct|Incorrect|Wrong|The right spelling|Almost)\b/i.test((all[i].textContent || '').trim())) {
+        all[i].style.display = '';
       }
-      if (cb) {
-        rightHtml += match
-          ? '<span style="color:#86efac;">' + escHtml(cb) + '</span>'
-          : '<span style="background:rgba(34,197,94,0.28);color:#86efac;padding:0 2px;border-radius:3px;font-weight:700;">' + escHtml(cb) + '</span>';
-      }
-    }
-
-    return '<div id="skWrongDiff" style="display:block;width:100%;box-sizing:border-box;margin:14px 0 6px;padding:12px 16px;border-radius:10px;background:#261419;border:1px solid #dc2626;font-family:monospace;font-size:1.15rem;line-height:1.6;">' +
-      '<div style="font-family:sans-serif;font-size:0.85rem;font-weight:700;color:#fca5a5;margin-bottom:4px;">✗ Wrong — check the spelling:</div>' +
-      '<div><strong style="font-family:sans-serif;font-size:0.8rem;color:#fda4af;">YOURS:</strong> ' + (typedHtml || '<em style="color:#fda4af;">(blank)</em>') + '</div>' +
-      '<div><strong style="font-family:sans-serif;font-size:0.8rem;color:#86efac;">RIGHT:</strong> ' + rightHtml + '</div>' +
-      '</div>';
-  }
-
-  function showWrongCardNow(userGuess, targetWord) {
-    if (!targetWord || document.getElementById('skWrongDiff')) return;
-    var diffHtml = buildLetterDiffHtml(userGuess, targetWord);
-    if (!diffHtml) return;
-
-    // Place right below the "Auto-submit after speaking" row inside the main practice card!
-    var autoCb = document.querySelector('input[type="checkbox"]');
-    var autoRow = autoCb ? (autoCb.closest('label') || autoCb.parentElement) : null;
-    if (autoRow && autoRow.parentElement) {
-      autoRow.insertAdjacentHTML('afterend', diffHtml);
-      return;
-    }
-
-    var inp = document.getElementById('answer');
-    var form = inp && (inp.closest('form') || inp.parentElement);
-    if (form) {
-      form.insertAdjacentHTML('afterend', diffHtml);
     }
   }
 
@@ -559,13 +516,7 @@
   var advanceTimer = null;
 
   function syncUI() {
-    // Hide the "Could not reach online dictionaries" warning banner if app.js shows it
-    var allDivs = document.querySelectorAll('div, p, span');
-    for (var d = 0; d < allDivs.length; d++) {
-      if ((allDivs[d].textContent || '').trim() === 'Could not reach online dictionaries. Check your connection.') {
-        allDivs[d].style.display = 'none';
-      }
-    }
+    ensureNativeResultVisible();
 
     var speakBtn = document.getElementById('speakBtn');
     if (speakBtn && speakBtn.parentElement && !document.getElementById('triageToggleBtn')) {
@@ -621,11 +572,12 @@
 
     var nextBtn = findNextWordButton();
     if (!nextBtn) {
-      clearWrongDiff();
       lastHandledKey = '';
       clearTimeout(advanceTimer);
       return;
     }
+
+    if (!triageOn) return;
 
     var P = SK.P;
     var wordIdx = (P && typeof P.i === 'number') ? P.i : -1;
@@ -637,26 +589,16 @@
     var hasCorrectHeading = lines.indexOf('Correct') !== -1 || lines.indexOf('Correct!') !== -1;
     var isCorrect = targetWord ? (normWord(userGuess) === normWord(targetWord)) : hasCorrectHeading;
 
-    if (!isCorrect && targetWord) {
-      showWrongCardNow(userGuess, targetWord);
-    }
-
-    if (!triageOn) return;
-
     var key = wordIdx + ':' + userGuess + ':' + targetWord;
     if (lastHandledKey === key) return;
     lastHandledKey = key;
     clearTimeout(advanceTimer);
 
     if (isCorrect) {
-      var cards = document.querySelectorAll('div');
-      for (var c = 0; c < cards.length; c++) {
-        if (/^Correct\b/.test((cards[c].innerText || '').trim()) && cards[c].offsetHeight < 220) {
-          cards[c].style.display = 'none';
-        }
-      }
-      advanceTimer = setTimeout(clickNextWord, 15);
+      // Advance on the very next tick without hiding app.js's shared result element!
+      advanceTimer = setTimeout(clickNextWord, 0);
     } else {
+      // Show app.js's native Wrong card for 1 second, then advance
       advanceTimer = setTimeout(clickNextWord, 1000);
     }
   }
