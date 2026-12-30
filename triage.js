@@ -1,4 +1,4 @@
-/* Speed Triage Mode (Zero-Pause Correct + 1s Wrong Flash) + Split Missed (50/kit) + Wiktionary Fallback */
+/* Speed Triage Mode (Zero-Flash Correct + 1s Wrong Flash) + Split Missed (50/kit) + Wiktionary Fallback */
 (function () {
   'use strict';
 
@@ -11,7 +11,7 @@
   if (typeof origFetch === 'function') {
     window.fetch = function (input, init) {
       var url = typeof input === 'string' ? input : (input && input.url) || '';
-      var m = url.match(/api\.dictionaryapi\.dev\/api\/v2\/entries\/en\/([^/?#]+)/i);
+      var m = url.match(/dictionaryapi\.dev\/api\/v2\/entries\/en\/([^/?#]+)/i);
       if (!m) return origFetch.apply(this, arguments);
       var word = decodeURIComponent(m[1]).trim().toLowerCase();
       return origFetch.apply(this, arguments)
@@ -27,7 +27,10 @@
   }
 
   function fetchFromWiktionary(word) {
-    var wikiUrl = 'https://' + 'en.wiktionary.org/api/rest_v1/page/definition/' + encodeURIComponent(word);
+    var host = ['en', 'wiktionary', 'org'].join('.');
+    var path = ['', 'api', 'rest_v1', 'page', 'definition', encodeURIComponent(word)].join('/');
+    var wikiUrl = 'https://' + host + path;
+
     return origFetch(wikiUrl)
       .then(function (r) { return r.ok ? r.json() : null; })
       .then(function (data) {
@@ -65,7 +68,7 @@
       });
   }
 
-  /* ---------- 1. Speed Triage: Word-Only Fast Audio + Instant Correct / 1s Wrong Advance ---------- */
+  /* ---------- 1. Speed Triage: Word-Only Fast Audio + Zero-Frame Correct Skip + 1s Wrong Flash ---------- */
   var origSpeak = SK.speak;
   if (typeof origSpeak === 'function') {
     SK.speak = function (parts, onDone, rateOverride) {
@@ -77,20 +80,56 @@
     };
   }
 
+  function normWord(s) {
+    var str = String(s || '').trim().toLowerCase();
+    if (typeof SK.foldMarks === 'function') str = SK.foldMarks(str);
+    return str.replace(/\s+/g, ' ');
+  }
+
   function clickNextWord() {
     if (!SK.P || SK.P.stage !== 'checked') return;
     var nextBtn = document.getElementById('nextBtn') || document.querySelector('[data-act="next"]');
     if (nextBtn) {
       nextBtn.click();
-    } else {
-      var btns = document.querySelectorAll('button');
-      for (var i = 0; i < btns.length; i++) {
-        if (/^next\b/i.test((btns[i].textContent || '').trim())) {
-          btns[i].click();
-          break;
-        }
+      return;
+    }
+    var btns = document.querySelectorAll('button');
+    for (var i = 0; i < btns.length; i++) {
+      if (/^(next|finish|done)\b/i.test((btns[i].textContent || '').trim())) {
+        btns[i].click();
+        return;
       }
     }
+  }
+
+  // Wrap SK.submitAnswer so correct answers in Speed Triage advance synchronously before the Correct screen ever renders!
+  var wrongTimer = null;
+  function hookSubmitAnswer() {
+    if (typeof SK.submitAnswer !== 'function' || SK.submitAnswer._triageHooked) return;
+    var origSubmit = SK.submitAnswer;
+    SK.submitAnswer = function () {
+      var P = SK.P;
+      var inp = document.getElementById('answer');
+      var targetWord = (P && P.list && P.list[P.i] && P.list[P.i].word) || '';
+      var userGuess = inp ? inp.value : '';
+      var willBeCorrect = triageOn && P && P.stage === 'asking' && targetWord &&
+        normWord(userGuess) === normWord(targetWord);
+
+      var res = origSubmit.apply(this, arguments);
+
+      if (triageOn && SK.P && SK.P.stage === 'checked') {
+        clearTimeout(wrongTimer);
+        if (willBeCorrect) {
+          // Synchronous advance: chime plays, zero "Correct" screen flash!
+          clickNextWord();
+        } else {
+          // Wrong answer / keysmash: show the Wrong screen for exactly 1 second, then advance
+          wrongTimer = setTimeout(clickNextWord, 1000);
+        }
+      }
+      return res;
+    };
+    SK.submitAnswer._triageHooked = true;
   }
 
   /* ---------- 2. Split Missed Words into 50-Word Kits ---------- */
@@ -190,11 +229,12 @@
     location.reload();
   }
 
-  /* ---------- 3. Inject Toggle & Auto-Advance Observer ---------- */
+  /* ---------- 3. Inject Toggle & Fallback Observer ---------- */
   var handledIndex = -1;
-  var advanceTimer = null;
 
   function syncUI() {
+    hookSubmitAnswer();
+
     var speakBtn = document.getElementById('speakBtn');
     if (speakBtn && speakBtn.parentElement && !document.getElementById('triageToggleBtn')) {
       var toggle = document.createElement('button');
@@ -230,21 +270,16 @@
       }
     }
 
-    // Speed Triage auto-advance logic
+    // Backup check in case form submission bypassed SK.submitAnswer directly
     if (triageOn && SK.P && SK.view === 'practice' && SK.P.stage === 'checked' && handledIndex !== SK.P.i) {
       handledIndex = SK.P.i;
-      clearTimeout(advanceTimer);
-
-      var banner = document.querySelector('.result.ok, .feedback.ok, [data-result="ok"]');
-      var pageText = document.body.innerText || '';
-      var isCorrect = !!banner || /\bCorrect!\b/i.test(pageText);
-
+      clearTimeout(wrongTimer);
+      var okEl = document.querySelector('.result.ok, .feedback.ok, .res.ok, .ok');
+      var isCorrect = !!okEl || /\b(correct|right|nice|nailed)\b/i.test((document.querySelector('.result, .feedback, .res') || {}).textContent || '');
       if (isCorrect) {
-        // Right answer: chime plays, immediately jump to next word (skipping the Correct screen)
-        advanceTimer = setTimeout(clickNextWord, 40);
+        clickNextWord();
       } else {
-        // Wrong answer (or keysmash): show the Wrong screen + correct spelling for 1 second, then advance
-        advanceTimer = setTimeout(clickNextWord, 1000);
+        wrongTimer = setTimeout(clickNextWord, 1000);
       }
     } else if (SK.P && SK.P.stage === 'asking') {
       handledIndex = -1;
