@@ -6,6 +6,8 @@
   var triageOn = false;
   try { triageOn = localStorage.getItem('sk_speed_triage') === '1'; } catch (e) {}
 
+  var lastSpokenWord = '';
+
   /* ---------- 0. Wiktionary Definition Fallback ---------- */
   var origFetch = window.fetch;
   if (typeof origFetch === 'function') {
@@ -165,6 +167,10 @@
   var origSpeak = SK.speak;
   if (typeof origSpeak === 'function') {
     SK.speak = function (parts, onDone, rateOverride) {
+      var list = Array.isArray(parts) ? parts : [String(parts || '')];
+      if (list[0] && !/^(Part of speech|Language of origin|Definition|Sentence|No )/i.test(list[0])) {
+        lastSpokenWord = String(list[0]).trim();
+      }
       if (triageOn && Array.isArray(parts) && parts.length > 2) {
         var fastRate = rateOverride || Math.min(1.3, ((SK.prefs && SK.prefs.rate) || 0.92) * 1.18);
         return origSpeak.call(this, [parts[0]], onDone, fastRate);
@@ -181,12 +187,22 @@
 
   function getCurrentTargetWord() {
     var P = SK.P;
-    if (!P) return '';
-    var idx = typeof P.i === 'number' ? P.i : 0;
-    var arr = P.words || P.queue || P.list || (P.kit && P.kit.words) || [];
-    var item = arr[idx] || P.cur || P.current || null;
-    if (!item) return '';
-    return typeof item === 'string' ? item : (item.word || '');
+    if (P) {
+      var idx = typeof P.i === 'number' ? P.i : 0;
+      var pools = [P.words, P.queue, P.list, P.items, P.deck, P.cards, P.kit && P.kit.words];
+      for (var p = 0; p < pools.length; p++) {
+        if (Array.isArray(pools[p]) && pools[p][idx]) {
+          var item = pools[p][idx];
+          var w = typeof item === 'string' ? item : (item && item.word);
+          if (w) return w;
+        }
+      }
+      if (P.cur && (typeof P.cur === 'string' || P.cur.word)) {
+        return typeof P.cur === 'string' ? P.cur : P.cur.word;
+      }
+      if (P.word && typeof P.word === 'string') return P.word;
+    }
+    return lastSpokenWord || '';
   }
 
   function findNextWordButton() {
@@ -418,7 +434,6 @@
     var hasCorrectHeading = lines.indexOf('Correct') !== -1 || lines.indexOf('Correct!') !== -1;
     var isCorrect = targetWord ? (normWord(userGuess) === normWord(targetWord)) : hasCorrectHeading;
 
-    // Show dark-themed YOURS vs RIGHT diff card BELOW the form area (outside the input flex row)
     if (!isCorrect && targetWord && !document.getElementById('skWrongDiff')) {
       var diffHtml = buildLetterDiffHtml(userGuess, targetWord);
       var voiceSayEl = document.getElementById('voiceSay');
@@ -430,7 +445,7 @@
 
     if (!triageOn) return;
 
-    var key = wordIdx + ':' + userGuess;
+    var key = wordIdx + ':' + userGuess + ':' + targetWord;
     if (lastHandledKey === key) return;
     lastHandledKey = key;
     clearTimeout(advanceTimer);
