@@ -1,4 +1,4 @@
-/* WOTC Auto-Definitions (Offline + Wiktionary + Datamuse) + Native Wrong Card Fix + Speed Triage + Done Counter */
+/* WOTC Offline Dictionary Binder + Kit Done Counter (Done 0x..5x) + Native Wrong Card + Speed Triage + Split Missed */
 (function () {
   'use strict';
 
@@ -17,15 +17,17 @@
   }
 
   function getLocalEntry(word) {
-    var w = String(word || '').trim().toLowerCase();
-    if (!w) return null;
+    var raw = String(word || '').trim();
+    if (!raw) return null;
+    var low = raw.toLowerCase();
     var local = window.SK_LOCAL_DICT || {};
-    if (local[w] && local[w].definition) return local[w];
-    if (defCache[w] && defCache[w].definition) return defCache[w];
+    if (local[raw] && local[raw].definition) return local[raw];
+    if (local[low] && local[low].definition) return local[low];
+    if (defCache[low] && defCache[low].definition) return defCache[low];
     return null;
   }
 
-  /* ---------- 0. Intercept ALL Dictionary Requests Before app.js Runs ---------- */
+  /* ---------- 0. Intercept Dictionary Fetch & Return Instant Local/Cached Entry ---------- */
   var origFetch = window.fetch;
 
   function fetchWithTimeout(url, ms) {
@@ -113,7 +115,6 @@
     if (cached) return Promise.resolve(cached);
     if (inFlight[word]) return inFlight[word];
 
-    // CORS-safe Wiktionary Action API (origin=*) + Datamuse fallback (skips blocked dictionaryapi.dev!)
     var wikiApiUrl = 'https://' + ['en', 'wiktionary', 'org'].join('.') +
       '/w/api.php?action=query&prop=extracts&explaintext=1&format=json&origin=*&titles=' + encodeURIComponent(word);
     var dmUrl = 'https://' + ['api', 'datamuse', 'com'].join('.') +
@@ -167,192 +168,43 @@
     return inFlight[word];
   }
 
-  /* ---------- 1. Hydrate window.SK_LIBRARY for All WOTC Kits ---------- */
+  /* ---------- 1. Hydrate window.SK_LIBRARY + Active Session Pool Directly From dict-local.js ---------- */
+  function hydrateWordArray(arr) {
+    if (!Array.isArray(arr)) return;
+    for (var i = 0; i < arr.length; i++) {
+      var item = arr[i];
+      var wStr = typeof item === 'string' ? item : (item && item.word);
+      if (!wStr) continue;
+      var entry = getLocalEntry(wStr);
+      if (!entry) continue;
+      if (typeof item === 'string') {
+        arr[i] = {
+          word: item,
+          pos: entry.pos || '',
+          origin: entry.origin || '',
+          definition: entry.definition || '',
+          sentence: entry.sentence || ''
+        };
+      } else if (item && typeof item === 'object') {
+        if (!item.definition && entry.definition) item.definition = entry.definition;
+        if (!item.pos && entry.pos) item.pos = entry.pos;
+        if (!item.origin && entry.origin) item.origin = entry.origin;
+        if (!item.sentence && entry.sentence) item.sentence = entry.sentence;
+      }
+    }
+  }
+
   function hydrateWotcLibrary() {
     var lib = window.SK_LIBRARY;
     if (!Array.isArray(lib)) return;
     lib.forEach(function (kit) {
-      if (!kit || !/\bWOTC\b|Words of the Champions/i.test(kit.name || '')) return;
-      if (!Array.isArray(kit.words)) return;
-      kit.words = kit.words.map(function (item) {
-        var wStr = typeof item === 'string' ? item : (item && item.word);
-        if (!wStr) return item;
-        var entry = getLocalEntry(wStr);
-        if (!entry) return item;
-        if (typeof item === 'string') {
-          return {
-            word: item,
-            pos: entry.pos || '',
-            origin: entry.origin || '',
-            definition: entry.definition || '',
-            sentence: entry.sentence || ''
-          };
-        }
-        return Object.assign({}, item, {
-          pos: item.pos || entry.pos || '',
-          origin: item.origin || entry.origin || '',
-          definition: item.definition || entry.definition || '',
-          sentence: item.sentence || entry.sentence || ''
-        });
-      });
+      if (!kit || !Array.isArray(kit.words)) return;
+      // Only enrich WOTC kits (CWL kits stay word-only)
+      if (!/\bWOTC\b|Words of the Champions/i.test(kit.name || '')) return;
+      hydrateWordArray(kit.words);
     });
   }
   hydrateWotcLibrary();
-
-  /* ---------- Batch Cache All WOTC Words (Saves Offline + Optional dict-local.js Download) ---------- */
-  var batchRunning = false;
-  function batchCacheAllWotc(btn) {
-    if (batchRunning) return;
-    var lib = window.SK_LIBRARY || [];
-    var allWords = [];
-    var seen = {};
-    lib.forEach(function (kit) {
-      if (!kit || !/\bWOTC\b|Words of the Champions/i.test(kit.name || '')) return;
-      (kit.words || []).forEach(function (item) {
-        var w = typeof item === 'string' ? item : (item && item.word);
-        var key = String(w || '').trim().toLowerCase();
-        if (key && !seen[key]) {
-          seen[key] = true;
-          allWords.push(key);
-        }
-      });
-    });
-
-    if (!allWords.length) {
-      alert('No WOTC words found in SK_LIBRARY.');
-      return;
-    }
-
-    var missing = allWords.filter(function (w) { return !getLocalEntry(w); });
-    if (!missing.length) {
-      hydrateWotcLibrary();
-      if (confirm('All ' + allWords.length + ' WOTC definitions are already cached! Download full dict-local.js file to commit to GitHub?')) {
-        downloadDictLocalFile(allWords);
-      }
-      return;
-    }
-
-    batchRunning = true;
-    var done = 0;
-    var total = missing.length;
-    var idx = 0;
-
-    function nextWorker() {
-      if (idx >= total) return Promise.resolve();
-      var w = missing[idx++];
-      return fetchWordEntry(w).then(function () {
-        done++;
-        if (btn) btn.textContent = '⏳ Caching WOTC: ' + done + '/' + total;
-        return nextWorker();
-      });
-    }
-
-    // Run 6 concurrent requests so 750 words finish in ~12 seconds
-    var workers = [];
-    for (var k = 0; k < 6; k++) workers.push(nextWorker());
-
-    Promise.all(workers).then(function () {
-      batchRunning = false;
-      hydrateWotcLibrary();
-      if (btn) btn.textContent = '✅ WOTC Defs Ready (' + allWords.length + ')';
-      if (confirm('Finished caching all ' + allWords.length + ' WOTC definitions! Download dict-local.js so you can commit it permanently to your repo?')) {
-        downloadDictLocalFile(allWords);
-      }
-    });
-  }
-
-  function downloadDictLocalFile(allWords) {
-    var out = {};
-    allWords.forEach(function (w) {
-      var e = getLocalEntry(w);
-      if (e && e.definition) {
-        out[w] = {
-          pos: e.pos || '',
-          origin: e.origin || '',
-          definition: e.definition || '',
-          sentence: e.sentence || ''
-        };
-      }
-    });
-    var content = '/* Complete Offline WOTC Dictionary for SpellKits */\nwindow.SK_LOCAL_DICT = ' + JSON.stringify(out, null, 2) + ';\n';
-    var blob = new Blob([content], { type: 'application/javascript' });
-    var a = document.createElement('a');
-    a.href = URL.createObjectURL(blob);
-    a.download = 'dict-local.js';
-    a.click();
-  }
-
-  /* ---------- Direct Handler for "Fill in" & "Fill in missing details" Buttons ---------- */
-  function fillRowInputs(row, entry) {
-    if (!row || !entry) return false;
-    var changed = false;
-    var inputs = row.querySelectorAll('input, textarea, select');
-    inputs.forEach(function (el) {
-      var hint = ((el.name || '') + ' ' + (el.id || '') + ' ' + (el.placeholder || '') + ' ' + (el.getAttribute('aria-label') || '')).toLowerCase();
-      if (/pos|part/.test(hint) && !el.value && entry.pos) {
-        el.value = entry.pos;
-        el.dispatchEvent(new Event('input', { bubbles: true }));
-        el.dispatchEvent(new Event('change', { bubbles: true }));
-        changed = true;
-      } else if (/origin|lang|etym/.test(hint) && !el.value && entry.origin) {
-        el.value = entry.origin;
-        el.dispatchEvent(new Event('input', { bubbles: true }));
-        el.dispatchEvent(new Event('change', { bubbles: true }));
-        changed = true;
-      } else if (/def|meaning/.test(hint) && !el.value && entry.definition) {
-        el.value = entry.definition;
-        el.dispatchEvent(new Event('input', { bubbles: true }));
-        el.dispatchEvent(new Event('change', { bubbles: true }));
-        changed = true;
-      } else if (/sent|example/.test(hint) && !el.value && entry.sentence) {
-        el.value = entry.sentence;
-        el.dispatchEvent(new Event('input', { bubbles: true }));
-        el.dispatchEvent(new Event('change', { bubbles: true }));
-        changed = true;
-      }
-    });
-    return changed;
-  }
-
-  document.addEventListener('click', function (e) {
-    var btn = e.target && e.target.closest('button');
-    if (!btn) return;
-    var label = (btn.textContent || '').trim();
-
-    if (/^fill in$/i.test(label)) {
-      var row = btn.closest('tr, .word-row, .editor-row, li, div');
-      if (!row) return;
-      var wordInp = row.querySelector('input[type="text"], input:not([type])');
-      var w = wordInp ? wordInp.value.trim() : '';
-      if (!w) return;
-      btn.textContent = 'Filling…';
-      fetchWordEntry(w).then(function (entry) {
-        btn.textContent = 'Fill in';
-        if (entry) fillRowInputs(row, entry);
-      });
-    }
-
-    if (/^fill in missing details$/i.test(label)) {
-      var rows = document.querySelectorAll('tr, .word-row, .editor-row');
-      rows.forEach(function (r) {
-        var inp = r.querySelector('input[type="text"], input:not([type])');
-        var w = inp ? inp.value.trim() : '';
-        if (w) {
-          fetchWordEntry(w).then(function (entry) {
-            if (entry) fillRowInputs(r, entry);
-          });
-        }
-      });
-    }
-  }, true);
-
-  /* ---------- Auto-Enrich WOTC Active Word & CLUES Box ---------- */
-  function isWotcSession() {
-    var P = SK.P;
-    var kitObj = P && (P.kit || (Array.isArray(SK.kits) && P.kitId ? SK.kits.find(function (k) { return k.id === P.kitId; }) : null));
-    var titleText = ((kitObj && kitObj.name) || (P && (P.kitName || P.name)) || document.body.innerText || '').slice(0, 500);
-    return /\bWOTC\b|Words of the Champions/i.test(titleText);
-  }
 
   function getActivePool() {
     var P = SK.P;
@@ -368,64 +220,65 @@
     return String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
   }
 
-  var lastEnrichedWord = '';
-  function enrichWotcCurrentAndNext() {
-    if (!isWotcSession()) return;
+  // Always populate CLUES whenever the current word is in dict-local.js (which holds WOTC words!)
+  function renderCluesForCurrentWord() {
     var pool = getActivePool();
     var P = SK.P;
     var idx = (P && typeof P.i === 'number') ? P.i : 0;
+
+    // Hydrate the entire active pool if its words are in SK_LOCAL_DICT
+    if (pool.length && getLocalEntry(typeof pool[0] === 'string' ? pool[0] : (pool[0] && pool[0].word))) {
+      hydrateWordArray(pool);
+    }
+
     var curItem = pool[idx];
     var wStr = typeof curItem === 'string' ? curItem : (curItem && curItem.word) || lastSpokenWord;
     if (!wStr) return;
 
-    for (var offset = 0; offset < 4; offset++) {
-      var future = pool[idx + offset];
-      var fw = typeof future === 'string' ? future : (future && future.word);
-      if (fw) fetchWordEntry(fw);
+    var entry = getLocalEntry(wStr);
+    if (!entry || !entry.definition) return;
+
+    // Update active word object in place so app.js clue buttons ("Say definition, origin, sentence") work too!
+    if (typeof pool[idx] === 'string') {
+      pool[idx] = {
+        word: pool[idx],
+        pos: entry.pos || '',
+        origin: entry.origin || '',
+        definition: entry.definition || '',
+        sentence: entry.sentence || ''
+      };
+    } else if (pool[idx] && typeof pool[idx] === 'object') {
+      if (!pool[idx].definition) pool[idx].definition = entry.definition;
+      if (!pool[idx].pos) pool[idx].pos = entry.pos;
+      if (!pool[idx].origin && entry.origin) pool[idx].origin = entry.origin;
+      if (!pool[idx].sentence && entry.sentence) pool[idx].sentence = entry.sentence;
     }
 
-    var key = wStr.toLowerCase();
-    if (lastEnrichedWord === key && document.getElementById('skWotcClues')) return;
+    // Replace "No details yet." in the CLUES row
+    var existingBox = document.getElementById('skWotcClues');
+    if (existingBox && existingBox.dataset.word === wStr.toLowerCase()) return;
 
-    fetchWordEntry(wStr).then(function (entry) {
-      if (!entry || !entry.definition) return;
-      lastEnrichedWord = key;
-
-      if (typeof pool[idx] === 'string') {
-        pool[idx] = {
-          word: pool[idx],
-          pos: entry.pos,
-          origin: entry.origin,
-          definition: entry.definition,
-          sentence: entry.sentence
-        };
-      } else if (pool[idx] && typeof pool[idx] === 'object') {
-        if (!pool[idx].definition) pool[idx].definition = entry.definition;
-        if (!pool[idx].pos) pool[idx].pos = entry.pos;
-        if (!pool[idx].origin && entry.origin) pool[idx].origin = entry.origin;
-        if (!pool[idx].sentence && entry.sentence) pool[idx].sentence = entry.sentence;
+    var clueCells = document.querySelectorAll('div, td, p, span');
+    for (var c = 0; c < clueCells.length; c++) {
+      var txt = (clueCells[c].textContent || '').trim();
+      if (txt === 'No details yet.' || clueCells[c].querySelector('#skWotcClues')) {
+        var box = existingBox || document.createElement('div');
+        box.id = 'skWotcClues';
+        box.dataset.word = wStr.toLowerCase();
+        box.style.cssText = 'color:#e2e8f0;font-size:0.94rem;line-height:1.45;';
+        box.innerHTML =
+          (entry.pos ? '<span style="color:#93c5fd;font-weight:700;text-transform:uppercase;font-size:0.76rem;margin-right:6px;">' + escHtml(entry.pos) + '</span>' : '') +
+          (entry.origin ? '<span style="color:#fcd34d;font-size:0.76rem;margin-right:8px;">[' + escHtml(entry.origin) + ']</span>' : '') +
+          '<span>' + escHtml(entry.definition) + '</span>' +
+          (entry.sentence ? '<div style="color:#94a3b8;font-style:italic;margin-top:4px;">“' + escHtml(entry.sentence) + '”</div>' : '');
+        clueCells[c].innerHTML = '';
+        clueCells[c].appendChild(box);
+        break;
       }
-
-      var clueCells = document.querySelectorAll('div, td, p, span');
-      for (var c = 0; c < clueCells.length; c++) {
-        if ((clueCells[c].textContent || '').trim() === 'No details yet.') {
-          var box = document.getElementById('skWotcClues') || document.createElement('div');
-          box.id = 'skWotcClues';
-          box.style.cssText = 'color:#e2e8f0;font-size:0.92rem;line-height:1.45;';
-          box.innerHTML =
-            (entry.pos ? '<span style="color:#93c5fd;font-weight:700;text-transform:uppercase;font-size:0.76rem;margin-right:6px;">' + escHtml(entry.pos) + '</span>' : '') +
-            (entry.origin ? '<span style="color:#fcd34d;font-size:0.76rem;margin-right:8px;">[' + escHtml(entry.origin) + ']</span>' : '') +
-            '<span>' + escHtml(entry.definition) + '</span>' +
-            (entry.sentence ? '<div style="color:#94a3b8;font-style:italic;margin-top:4px;">“' + escHtml(entry.sentence) + '”</div>' : '');
-          clueCells[c].innerHTML = '';
-          clueCells[c].appendChild(box);
-          break;
-        }
-      }
-    });
+    }
   }
 
-  /* ---------- 2. Kit Completion Counter ("Done #x") ---------- */
+  /* ---------- 2. Kit Completion Counter ("Done 0x" -> "Done 5x") ---------- */
   var COUNTS_KEY = 'sk_kit_done_counts';
   var countedSessionToken = '';
 
@@ -447,8 +300,11 @@
     var kitObj = P.kit || (Array.isArray(SK.kits) && P.kitId ? SK.kits.find(function (k) { return k.id === P.kitId; }) : null);
     var name = (kitObj && kitObj.name) || P.kitName || P.name || '';
     if (!name) {
-      var h = document.querySelector('.practice-head h2, .kit-title, main h1, main h2');
-      if (h) name = (h.textContent || '').trim();
+      // Check active/selected sidebar button
+      var activeBtn = document.querySelector('aside .active, aside [aria-current="true"], nav .active');
+      if (activeBtn) {
+        name = (activeBtn.textContent || '').replace(/Done\s*\d+x/gi, '').replace(/\b\d+\s*$/, '').trim();
+      }
     }
     var id = (kitObj && kitObj.id) || P.kitId || normKitKey(name);
     if (!id && !name) return null;
@@ -468,21 +324,25 @@
 
   function renderKitDoneBadges() {
     var map = loadDoneCounts();
-    if (!Object.keys(map).length) return;
+    var splitBtn = document.getElementById('splitMissedBtn');
+    var sidebar = splitBtn ? splitBtn.parentElement : document.querySelector('aside, nav');
+    if (!sidebar) return;
 
-    var items = document.querySelectorAll('[data-kit-id], [data-id], .kit-item, .kit-row, .side-item, aside button, aside li, nav button, nav li');
-    items.forEach(function (el) {
-      if (el.closest('#splitMissedBtn') || el.id === 'splitMissedBtn' || el.id === 'cacheWotcBtn') return;
+    // Match every kit button/item inside the left sidebar
+    var candidates = sidebar.querySelectorAll('button, [role="button"], li, .kit-item, .kit-row');
+    candidates.forEach(function (el) {
+      if (el.id === 'splitMissedBtn' || el.id === 'cacheWotcBtn' || el.closest('#splitMissedBtn')) return;
       var rawId = el.getAttribute('data-kit-id') || el.getAttribute('data-id') || '';
-      var labelEl = el.querySelector('.kit-name, .name, strong, span') || el;
-      var rawText = (labelEl.textContent || el.textContent || '').replace(/Done\s*\d+x/gi, '').trim();
-      if (!rawText || rawText.length > 90) return;
+      var rawText = (el.textContent || '').replace(/Done\s*\d+x/gi, '').trim();
+      // Strip trailing word count number (e.g. "2027 WOTC: Two Bee (1-... 50" -> match prefix)
+      var cleanTitle = rawText.replace(/\s+\d+$/, '').trim();
+      if (!cleanTitle || cleanTitle.length < 3 || cleanTitle.length > 90) return;
+      if (/^(my kits|missed|new kit|import|browse|export)/i.test(cleanTitle)) return;
 
-      var count = (rawId && map[rawId]) || map[normKitKey(rawText)] || 0;
-      if (!count) return;
-
+      var count = (rawId && map[rawId]) || map[normKitKey(cleanTitle)] || map[normKitKey(rawText)] || 0;
       var existingBadge = el.querySelector('.sk-done-badge');
       var badgeText = 'Done ' + count + 'x';
+
       if (existingBadge) {
         if (existingBadge.textContent !== badgeText) existingBadge.textContent = badgeText;
         return;
@@ -491,27 +351,29 @@
       var badge = document.createElement('span');
       badge.className = 'sk-done-badge';
       badge.textContent = badgeText;
-      badge.title = 'Completed ' + count + ' time(s) — click to edit count';
+      badge.title = 'Completed ' + count + ' time(s) — click to edit';
       var isFivePlus = count >= 5;
+      var isStarted = count > 0;
       badge.style.cssText =
-        'display:inline-block;margin-left:6px;padding:1px 6px;border-radius:999px;font-size:0.72rem;font-weight:700;vertical-align:middle;cursor:pointer;' +
+        'display:inline-block;margin-left:5px;padding:1px 5px;border-radius:999px;font-size:0.68rem;font-weight:700;vertical-align:middle;cursor:pointer;flex-shrink:0;' +
         (isFivePlus
           ? 'background:#14532d;color:#86efac;border:1px solid #22c55e;'
-          : 'background:#0c4a6e;color:#7dd3fc;border:1px solid #0284c7;');
+          : isStarted
+            ? 'background:#0c4a6e;color:#7dd3fc;border:1px solid #0284c7;'
+            : 'background:rgba(148,163,184,0.15);color:#94a3b8;border:1px solid rgba(148,163,184,0.25);');
 
       badge.addEventListener('click', function (ev) {
         ev.stopPropagation();
         ev.preventDefault();
-        var nextVal = prompt('Set completed count for "' + rawText + '":', String(count));
+        var nextVal = prompt('Set completed count for "' + cleanTitle + '":', String(count));
         if (nextVal === null) return;
         var parsed = parseInt(nextVal, 10);
         if (isNaN(parsed) || parsed < 0) return;
         var updated = loadDoneCounts();
         if (rawId) updated[rawId] = parsed;
-        updated[normKitKey(rawText)] = parsed;
+        updated[normKitKey(cleanTitle)] = parsed;
         saveDoneCounts(updated);
-        if (parsed === 0) badge.remove();
-        else badge.textContent = 'Done ' + parsed + 'x';
+        badge.textContent = 'Done ' + parsed + 'x';
       });
 
       el.appendChild(badge);
@@ -684,7 +546,7 @@
     location.reload();
   }
 
-  /* ---------- 5. Inject UI Controls, Completion Tracker & Speed Triage ---------- */
+  /* ---------- 5. Main Sync Loop ---------- */
   var lastHandledKey = '';
   var advanceTimer = null;
 
@@ -720,25 +582,15 @@
           splitBtn.className = 'btn';
           splitBtn.textContent = '✂️ Split Missed (50/kit)';
           splitBtn.title = 'Split all missed words into 50-word kits';
-          splitBtn.style.cssText = 'display:block;width:100%;margin:6px 0 4px;font-size:0.78rem;padding:5px 8px;text-align:center;';
+          splitBtn.style.cssText = 'display:block;width:100%;margin:6px 0 8px;font-size:0.78rem;padding:5px 8px;text-align:center;';
           splitBtn.onclick = splitMissedIntoKits;
           headings[i].insertAdjacentElement('afterend', splitBtn);
-
-          var cacheBtn = document.createElement('button');
-          cacheBtn.type = 'button';
-          cacheBtn.id = 'cacheWotcBtn';
-          cacheBtn.className = 'btn';
-          cacheBtn.textContent = '📥 Cache All WOTC Defs';
-          cacheBtn.title = 'Fetch & save definitions for the entire WOTC list';
-          cacheBtn.style.cssText = 'display:block;width:100%;margin:0 0 8px;font-size:0.78rem;padding:5px 8px;text-align:center;';
-          cacheBtn.onclick = function () { batchCacheAllWotc(cacheBtn); };
-          splitBtn.insertAdjacentElement('afterend', cacheBtn);
           break;
         }
       }
     }
 
-    enrichWotcCurrentAndNext();
+    renderCluesForCurrentWord();
 
     var bodyText = document.body.innerText || '';
     var arrLen = getActivePool().length;
