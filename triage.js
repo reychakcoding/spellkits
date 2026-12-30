@@ -1,4 +1,4 @@
-/* Speed Triage Mode + Kit Completion Counter ("Done #x") + Split Missed (50/kit) + Wiktionary Fallback */
+/* WOTC Auto-Definitions + Speed Triage Mode + Kit Completion Counter + Split Missed (50/kit) */
 (function () {
   'use strict';
 
@@ -7,8 +7,16 @@
   try { triageOn = localStorage.getItem('sk_speed_triage') === '1'; } catch (e) {}
 
   var lastSpokenWord = '';
+  var DEF_CACHE_KEY = 'sk_wotc_defs_v1';
+  var defCache = {};
+  try { defCache = JSON.parse(localStorage.getItem(DEF_CACHE_KEY) || '{}') || {}; } catch (e) {}
+  var inFlight = {};
 
-  /* ---------- 0. Wiktionary Definition Fallback ---------- */
+  function saveDefCache() {
+    try { localStorage.setItem(DEF_CACHE_KEY, JSON.stringify(defCache)); } catch (e) {}
+  }
+
+  /* ---------- 0. Multi-Source Dictionary Lookup (dictionaryapi.dev -> Wiktionary -> Datamuse) ---------- */
   var origFetch = window.fetch;
   if (typeof origFetch === 'function') {
     window.fetch = function (input, init) {
@@ -16,9 +24,23 @@
       var m = url.match(/dictionaryapi\.dev\/api\/v2\/entries\/en\/([^/?#]+)/i);
       if (!m) return origFetch.apply(this, arguments);
       var word = decodeURIComponent(m[1]).trim().toLowerCase();
-      return origFetch.apply(this, arguments)
-        .then(function (resp) { return (resp && resp.ok) ? resp : fetchFromWiktionary(word); })
-        .catch(function () { return fetchFromWiktionary(word); });
+      return fetchWordEntry(word).then(function (entry) {
+        if (!entry || !entry.definition) {
+          return new Response(JSON.stringify({ title: 'No Definitions Found' }), {
+            status: 404, headers: { 'Content-Type': 'application/json' }
+          });
+        }
+        return new Response(JSON.stringify([{
+          word: word,
+          phonetics: [],
+          meanings: [{
+            partOfSpeech: entry.pos || 'word',
+            definitions: [{ definition: entry.definition, example: entry.sentence || '' }]
+          }]
+        }]), {
+          status: 200, headers: { 'Content-Type': 'application/json' }
+        });
+      });
     };
   }
 
@@ -28,49 +50,172 @@
     return (tmp.textContent || tmp.innerText || '').replace(/\s+/g, ' ').trim();
   }
 
-  function fetchFromWiktionary(word) {
-    var host = ['en', 'wiktionary', 'org'].join('.');
-    var path = ['', 'api', 'rest_v1', 'page', 'definition', encodeURIComponent(word)].join('/');
-    var wikiUrl = 'https://' + host + path;
+  function fetchWordEntry(rawWord) {
+    var word = String(rawWord || '').trim().toLowerCase();
+    if (!word) return Promise.resolve(null);
+    if (defCache[word] && defCache[word].definition) return Promise.resolve(defCache[word]);
+    if (inFlight[word]) return inFlight[word];
 
-    return origFetch(wikiUrl)
+    var dUrl = 'https://' + ['api', 'dictionaryapi', 'dev'].join('.') +
+      ['', 'api', 'v2', 'entries', 'en', encodeURIComponent(word)].join('/');
+    var wUrl = 'https://' + ['en', 'wiktionary', 'org'].join('.') +
+      ['', 'api', 'rest_v1', 'page', 'definition', encodeURIComponent(word)].join('/');
+    var dmUrl = 'https://' + ['api', 'datamuse', 'com'].join('.') +
+      '/words?sp=' + encodeURIComponent(word) + '&md=dp&max=1';
+
+    inFlight[word] = origFetch(dUrl)
       .then(function (r) { return r.ok ? r.json() : null; })
       .then(function (data) {
-        var enList = data && data.en;
-        if (!Array.isArray(enList) || !enList.length) {
-          return new Response(JSON.stringify({ title: 'No Definitions Found' }), {
-            status: 404, headers: { 'Content-Type': 'application/json' }
-          });
+        if (Array.isArray(data) && data[0] && Array.isArray(data[0].meanings) && data[0].meanings.length) {
+          var m0 = data[0].meanings[0];
+          var d0 = (m0.definitions && m0.definitions[0]) || {};
+          if (d0.definition) {
+            return {
+              word: word,
+              pos: m0.partOfSpeech || '',
+              origin: data[0].origin || '',
+              definition: d0.definition,
+              sentence: d0.example || ''
+            };
+          }
         }
-        var meanings = [];
-        enList.forEach(function (entry) {
-          var pos = (entry.partOfSpeech || '').toLowerCase();
-          var defs = (entry.definitions || []).slice(0, 3).map(function (d) {
-            var defText = stripHtml(d.definition);
-            var exText = '';
-            if (Array.isArray(d.examples) && d.examples.length) exText = stripHtml(d.examples[0]);
-            else if (Array.isArray(d.parsedExamples) && d.parsedExamples.length) exText = stripHtml(d.parsedExamples[0].example);
-            return defText ? { definition: defText, example: exText } : null;
-          }).filter(Boolean);
-          if (defs.length) meanings.push({ partOfSpeech: pos || 'word', definitions: defs });
-        });
-        if (!meanings.length) {
-          return new Response(JSON.stringify({ title: 'No Definitions Found' }), {
-            status: 404, headers: { 'Content-Type': 'application/json' }
-          });
-        }
-        return new Response(JSON.stringify([{ word: word, phonetics: [], meanings: meanings }]), {
-          status: 200, headers: { 'Content-Type': 'application/json' }
-        });
+        return null;
       })
-      .catch(function () {
-        return new Response(JSON.stringify({ title: 'Lookup Failed' }), {
-          status: 404, headers: { 'Content-Type': 'application/json' }
-        });
+      .catch(function () { return null; })
+      .then(function (res) {
+        if (res) return res;
+        return origFetch(wUrl)
+          .then(function (r) { return r.ok ? r.json() : null; })
+          .then(function (wdata) {
+            var en = wdata && wdata.en;
+            if (Array.isArray(en) && en[0] && Array.isArray(en[0].definitions) && en[0].definitions.length) {
+              var wd = en[0].definitions[0];
+              var defTxt = stripHtml(wd.definition);
+              var exTxt = '';
+              if (Array.isArray(wd.examples) && wd.examples.length) exTxt = stripHtml(wd.examples[0]);
+              else if (Array.isArray(wd.parsedExamples) && wd.parsedExamples.length) exTxt = stripHtml(wd.parsedExamples[0].example);
+              if (defTxt) {
+                return {
+                  word: word,
+                  pos: (en[0].partOfSpeech || '').toLowerCase(),
+                  origin: '',
+                  definition: defTxt,
+                  sentence: exTxt
+                };
+              }
+            }
+            return null;
+          })
+          .catch(function () { return null; });
+      })
+      .then(function (res) {
+        if (res) return res;
+        return origFetch(dmUrl)
+          .then(function (r) { return r.ok ? r.json() : null; })
+          .then(function (dm) {
+            if (Array.isArray(dm) && dm[0] && Array.isArray(dm[0].defs) && dm[0].defs.length) {
+              var parts = dm[0].defs[0].split('\t');
+              return {
+                word: word,
+                pos: parts[0] || '',
+                origin: '',
+                definition: parts[1] || parts[0] || '',
+                sentence: ''
+              };
+            }
+            return null;
+          })
+          .catch(function () { return null; });
+      })
+      .then(function (finalEntry) {
+        delete inFlight[word];
+        if (finalEntry && finalEntry.definition) {
+          defCache[word] = finalEntry;
+          saveDefCache();
+        }
+        return finalEntry;
       });
+
+    return inFlight[word];
   }
 
-  /* ---------- 1. Kit Completion Counter ("Done #x") ---------- */
+  /* ---------- 1. Auto-Enrich WOTC Words Only (Leave CWL Word-Only) ---------- */
+  function isWotcSession() {
+    var P = SK.P;
+    var kitObj = P && (P.kit || (Array.isArray(SK.kits) && P.kitId ? SK.kits.find(function (k) { return k.id === P.kitId; }) : null));
+    var titleText = ((kitObj && kitObj.name) || (P && (P.kitName || P.name)) || document.body.innerText || '').slice(0, 400);
+    return /\bWOTC\b|Words of the Champions/i.test(titleText);
+  }
+
+  function getActivePool() {
+    var P = SK.P;
+    if (!P) return [];
+    var pools = [P.words, P.queue, P.list, P.items, P.deck, P.cards, P.kit && P.kit.words];
+    for (var i = 0; i < pools.length; i++) {
+      if (Array.isArray(pools[i]) && pools[i].length) return pools[i];
+    }
+    return [];
+  }
+
+  var lastEnrichedWord = '';
+  function enrichWotcCurrentAndNext() {
+    if (!isWotcSession()) return;
+    var pool = getActivePool();
+    var P = SK.P;
+    var idx = (P && typeof P.i === 'number') ? P.i : 0;
+    var curItem = pool[idx];
+    var wStr = typeof curItem === 'string' ? curItem : (curItem && curItem.word) || lastSpokenWord;
+    if (!wStr) return;
+
+    // Pre-fetch current word + next 4 WOTC words in background
+    for (var offset = 0; offset < 5; offset++) {
+      var future = pool[idx + offset];
+      var fw = typeof future === 'string' ? future : (future && future.word);
+      if (fw) fetchWordEntry(fw);
+    }
+
+    var key = wStr.toLowerCase();
+    if (lastEnrichedWord === key && document.getElementById('skWotcClues')) return;
+
+    fetchWordEntry(wStr).then(function (entry) {
+      if (!entry || !entry.definition) return;
+      lastEnrichedWord = key;
+
+      // Upgrade string item in pool to full object so app.js clue buttons also speak it!
+      if (typeof pool[idx] === 'string') {
+        pool[idx] = {
+          word: pool[idx],
+          pos: entry.pos,
+          origin: entry.origin,
+          definition: entry.definition,
+          sentence: entry.sentence
+        };
+      } else if (pool[idx] && typeof pool[idx] === 'object') {
+        if (!pool[idx].definition) pool[idx].definition = entry.definition;
+        if (!pool[idx].pos) pool[idx].pos = entry.pos;
+        if (!pool[idx].sentence && entry.sentence) pool[idx].sentence = entry.sentence;
+      }
+
+      // Render clues directly into the CLUES row if it says "No details yet."
+      var clueCells = document.querySelectorAll('div, td, p, span');
+      for (var c = 0; c < clueCells.length; c++) {
+        if ((clueCells[c].textContent || '').trim() === 'No details yet.') {
+          var box = document.getElementById('skWotcClues') || document.createElement('div');
+          box.id = 'skWotcClues';
+          box.style.cssText = 'color:#cbd5e1;font-size:0.9rem;line-height:1.45;';
+          box.innerHTML =
+            (entry.pos ? '<span style="color:#93c5fd;font-weight:700;text-transform:uppercase;font-size:0.76rem;margin-right:6px;">' + escHtml(entry.pos) + '</span>' : '') +
+            '<span>' + escHtml(entry.definition) + '</span>' +
+            (entry.sentence ? '<div style="color:#94a3b8;font-style:italic;margin-top:4px;">“' + escHtml(entry.sentence) + '”</div>' : '');
+          clueCells[c].innerHTML = '';
+          clueCells[c].appendChild(box);
+          break;
+        }
+      }
+    });
+  }
+
+  /* ---------- 2. Kit Completion Counter ("Done #x") ---------- */
   var COUNTS_KEY = 'sk_kit_done_counts';
   var countedSessionToken = '';
 
@@ -163,7 +308,7 @@
     });
   }
 
-  /* ---------- 2. Speed Triage & Wrong Diff Card ---------- */
+  /* ---------- 3. Speed Triage & Wrong Diff Card ---------- */
   var origSpeak = SK.speak;
   if (typeof origSpeak === 'function') {
     SK.speak = function (parts, onDone, rateOverride) {
@@ -264,7 +409,7 @@
       '</div>';
   }
 
-  /* ---------- 3. Split Missed Words into 50-Word Kits ---------- */
+  /* ---------- 4. Split Missed Words into 50-Word Kits ---------- */
   function findMissedWordsAndStorageKey() {
     var bestKey = null;
     var bestArr = null;
@@ -361,7 +506,7 @@
     location.reload();
   }
 
-  /* ---------- 4. Inject UI Controls, Completion Tracker & Speed Triage ---------- */
+  /* ---------- 5. Inject UI Controls, Completion Tracker & Speed Triage ---------- */
   var lastHandledKey = '';
   var advanceTimer = null;
 
@@ -401,8 +546,10 @@
       }
     }
 
+    enrichWotcCurrentAndNext();
+
     var bodyText = document.body.innerText || '';
-    var arrLen = (SK.P && (SK.P.words || SK.P.queue || SK.P.list) || []).length;
+    var arrLen = getActivePool().length;
     if (/\b(Practice again|Session complete|Kit complete)\b/i.test(bodyText)) {
       var info = getActiveKitInfo();
       var sessionSig = info ? (info.id + ':' + arrLen) : '';
@@ -436,10 +583,12 @@
 
     if (!isCorrect && targetWord && !document.getElementById('skWrongDiff')) {
       var diffHtml = buildLetterDiffHtml(userGuess, targetWord);
-      var voiceSayEl = document.getElementById('voiceSay');
-      var anchor = (voiceSayEl && voiceSayEl.parentElement) || nextBtn.closest('form') || nextBtn.parentElement;
+      var playbackEl = Array.prototype.find.call(document.querySelectorAll('summary, button, div'), function (el) {
+        return /^Playback settings$/i.test((el.textContent || '').trim());
+      });
+      var anchor = (playbackEl && playbackEl.parentElement) || nextBtn.closest('form') || nextBtn.parentElement;
       if (diffHtml && anchor) {
-        anchor.insertAdjacentHTML('afterend', diffHtml);
+        anchor.insertAdjacentHTML('beforebegin', diffHtml);
       }
     }
 
