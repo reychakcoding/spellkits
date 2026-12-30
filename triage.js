@@ -145,8 +145,8 @@
       badge.style.cssText =
         'display:inline-block;margin-left:6px;padding:1px 6px;border-radius:999px;font-size:0.72rem;font-weight:700;vertical-align:middle;cursor:pointer;' +
         (isFivePlus
-          ? 'background:#dcfce7;color:#166534;border:1px solid #86efac;'
-          : 'background:#e0f2fe;color:#075985;border:1px solid #bae6fd;');
+          ? 'background:#14532d;color:#86efac;border:1px solid #22c55e;'
+          : 'background:#0c4a6e;color:#7dd3fc;border:1px solid #0284c7;');
 
       badge.addEventListener('click', function (ev) {
         ev.stopPropagation();
@@ -206,7 +206,13 @@
     return null;
   }
 
+  function clearWrongDiff() {
+    var old = document.getElementById('skWrongDiff');
+    if (old) old.remove();
+  }
+
   function clickNextWord() {
+    clearWrongDiff();
     var btn = findNextWordButton();
     if (!btn) return;
     btn.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }));
@@ -227,20 +233,20 @@
       var match = ca && cb && normWord(ca) === normWord(cb);
       if (ca) {
         typedHtml += match
-          ? '<span style="color:#15803d;">' + escHtml(ca) + '</span>'
-          : '<span style="background:#fee2e2;color:#b91c1c;padding:0 2px;border-radius:3px;text-decoration:line-through;">' + escHtml(ca) + '</span>';
+          ? '<span style="color:#86efac;">' + escHtml(ca) + '</span>'
+          : '<span style="background:rgba(239,68,68,0.25);color:#fca5a5;padding:0 2px;border-radius:3px;text-decoration:line-through;">' + escHtml(ca) + '</span>';
       }
       if (cb) {
         rightHtml += match
-          ? '<span style="color:#15803d;">' + escHtml(cb) + '</span>'
-          : '<span style="background:#dcfce7;color:#15803d;padding:0 2px;border-radius:3px;font-weight:700;">' + escHtml(cb) + '</span>';
+          ? '<span style="color:#86efac;">' + escHtml(cb) + '</span>'
+          : '<span style="background:rgba(34,197,94,0.25);color:#86efac;padding:0 2px;border-radius:3px;font-weight:700;">' + escHtml(cb) + '</span>';
       }
     }
 
-    return '<div id="skWrongDiff" style="margin:10px 0;padding:10px 12px;border-radius:10px;background:#fff1f2;border:1px solid #fecdd3;font-family:monospace;font-size:1.1rem;line-height:1.55;">' +
-      '<div style="font-family:sans-serif;font-size:0.82rem;font-weight:700;color:#be123c;margin-bottom:4px;">✗ Wrong — check the difference:</div>' +
-      '<div><strong style="font-family:sans-serif;font-size:0.8rem;color:#9f1239;">YOURS:</strong> ' + (typedHtml || '<em style="color:#9f1239;">(blank)</em>') + '</div>' +
-      '<div><strong style="font-family:sans-serif;font-size:0.8rem;color:#166534;">RIGHT:</strong> ' + rightHtml + '</div>' +
+    return '<div id="skWrongDiff" style="flex-basis:100%;width:100%;margin-top:10px;padding:10px 12px;border-radius:10px;background:#261419;border:1px solid #7f1d1d;font-family:monospace;font-size:1.05rem;line-height:1.55;">' +
+      '<div style="font-family:sans-serif;font-size:0.82rem;font-weight:700;color:#fca5a5;margin-bottom:4px;">✗ Wrong — check the difference:</div>' +
+      '<div><strong style="font-family:sans-serif;font-size:0.78rem;color:#fda4af;">YOURS:</strong> ' + (typedHtml || '<em style="color:#fda4af;">(blank)</em>') + '</div>' +
+      '<div><strong style="font-family:sans-serif;font-size:0.78rem;color:#86efac;">RIGHT:</strong> ' + rightHtml + '</div>' +
       '</div>';
   }
 
@@ -402,6 +408,8 @@
 
     var nextBtn = findNextWordButton();
     if (!nextBtn) {
+      // Remove the previous word's wrong diff card immediately once back on the asking screen!
+      clearWrongDiff();
       lastHandledKey = '';
       clearTimeout(advanceTimer);
       return;
@@ -417,11 +425,11 @@
     var hasCorrectHeading = lines.indexOf('Correct') !== -1 || lines.indexOf('Correct!') !== -1;
     var isCorrect = targetWord ? (normWord(userGuess) === normWord(targetWord)) : hasCorrectHeading;
 
-    // Show crystal-clear YOURS vs RIGHT diff card whenever wrong (both in and out of Speed Triage)
     if (!isCorrect && targetWord && !document.getElementById('skWrongDiff')) {
       var diffHtml = buildLetterDiffHtml(userGuess, targetWord);
-      if (diffHtml && nextBtn.parentElement) {
-        nextBtn.insertAdjacentHTML('beforebegin', diffHtml);
+      var formRow = nextBtn.closest('form') || nextBtn.parentElement;
+      if (diffHtml && formRow) {
+        formRow.insertAdjacentHTML('afterend', diffHtml);
       }
     }
 
